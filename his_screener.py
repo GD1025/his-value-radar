@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HIS 动态价值选股池 v1.0（研究工具，不构成投资建议）
+运行: python his_screener.py --help
+依赖: pip install -U akshare pandas
+离线测试: python his_screener.py --demo
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import math
+import re
+import statistics
+import time
+from pathlib import Path
+
+import pandas as pd
+
+# 预设研究名单；所属集团和行业仅为初始标签，须核验最新控制人、
+# 重大资产重组、上市状态及A/H普通股权利。不是已经达标的推荐名单。
+# A股代码, H股代码(同一发行人), 名称, 行业, 初始属性
+SEED = [
+    ("601088","01088","中国神华","煤炭","央企"),
+    ("601898","01898","中煤能源","煤炭","央企"),
+    ("601225","","陕西煤业","煤炭","地方国企"),
+    ("600188","01171","兖矿能源","煤炭","地方国企"),
+    ("000983","","山西焦煤","煤炭","地方国企"),
+    ("601857","00857","中国石油","油气","央企"),
+    ("600938","00883","中国海油","油气","央企"),
+    ("600028","00386","中国石化","油气","央企"),
+    ("601919","01919","中远海控","集运","央企"),
+    ("600026","01138","中远海能","油运","央企"),
+    ("601872","","招商轮船","油运/干散货","央企"),
+    ("601866","02866","中远海发","航运服务","央企"),
+    ("600941","00941","中国移动","通信","央企"),
+    ("601728","00728","中国电信","通信","央企"),
+    ("600050","","中国联通","通信","央企"),
+    ("600900","","长江电力","水电","央企"),
+    ("600025","","华能水电","水电","央企"),
+    ("600886","","国投电力","电力","央企"),
+    ("600795","","国电电力","电力","央企"),
+    ("601985","","中国核电","核电","央企"),
+    ("003816","01816","中国广核","核电","央企"),
+    ("600011","00902","华能国际","火电","央企"),
+    ("600027","01071","华电国际","火电","央企"),
+    ("601600","02600","中国铝业","有色金属","央企"),
+    ("600362","00358","江西铜业","有色金属","地方国企"),
+    ("601899","02899","紫金矿业","有色金属","地方国企"),
+    ("600019","","宝钢股份","钢铁","央企"),
+    ("600585","00914","海螺水泥","水泥","地方国企"),
+    ("601006","","大秦铁路","铁路","央企"),
+    ("601816","","京沪高铁","铁路","央企"),
+    ("601298","06198","青岛港","港口","地方国企"),
+    ("600018","","上港集团","港口","地方国企"),
+    ("600377","00177","宁沪高速","高速公路","地方国企"),
+    ("600350","","山东高速","高速公路","地方国企"),
+    ("601668","","中国建筑","建筑","央企"),
+    ("601800","01800","中国交建","建筑","央企"),
+]
+NAN = float("nan")
+
+def num(x):
+    try:
+        v = float(str(x).replace(",", "").replace("%", "").strip())
+        return v if math.isfinite(v) else NAN
+    except (ValueError, TypeError):
+        return NAN
+
+def valid(x):
+    return math.isfinite(num(x))
+
+def col(df, *names, required=True):
+    for name in names:
+        if name in df.columns:
+            return name
+    if required:
+        raise ValueError(f"缺少字段 {names}；接口返回字段: {list(df.columns)}")
+    return None
+
+def codeval(x, width=6):
+    s = str(x).strip()
+    s = re.sub(r"\.0$", "", s)
+    return s.zfill(width) if s.isdigit() else s
+
+def records(df, width=6):
+    key = col(df, "代码", "股票代码", "证券代码", "code")
+    data = df.copy()
+    data[key] = data[key].map(lambda x: codeval(x, width))
+    return {r[key]: r for r in data.to_dict("records")}
+
+def val(row, *names):
+    for n in names:
+        if n in row:
+            return num(row[n])
+    return NAN
+
+def get_api(ak, names):
+    for n in names:
+        f = getattr(ak, n, None)
+        if callable(f):
+            return f
+    raise RuntimeError(f"AKShare版本缺少接口: {names}。请更新库。")
+
+class Loader:
+    def __init__(self, ak, cache, hours):
+        self.ak, self.cache, self.hours = ak, cache, hours
+        cache.mkdir(parents=True, exist_ok=True)
+        self.sources = []
+    def fetch(self, names, **kwargs):
+        if isinstance(names, str):
+            names = [names]
+        ident = names[0] + json.dumps(kwargs, sort_keys=True, ensure_ascii=False)
+        path = self.cache / (hashlib.sha256(ident.encode()).hexdigest()[:18] + ".csv")
+        if self.hours > 0 and path.exists() and time.time() - path.stat().st_mtime <= self.hours * 3600:
+            df = pd.read_csv(path, dtype=str, keep_default_na=False)
+            stamp = dt.datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
+            self.sources.append({"接口": names[0], "参数": kwargs, "抓取时间": stamp, "缓存": True})
+            print(f"缓存 {names[0]} {kwargs}: {len(df)} 行", flush=True)
+            return df
+        f = get_api(self.ak, names)
+        last = None
+        for i in range(3):
+            try:
+                print(f"读取 {f.__name__} {kwargs}", flush=True)
+                df = f(**kwargs)
+                if not isinstance(df, pd.DataFrame) or df.empty:
+                    raise ValueError("接口返回空数据")
+                df.to_csv(path, index=False, encoding="utf-8")
+                self.sources.append({"接口": f.__name__, "参数": kwargs,
+                                     "抓取时间": dt.datetime.now().isoformat(timespec="seconds"), "缓存": False})
+                time.sleep(0.35)
+                return df
+            except Exception as e:
+                last = e
+                if i < 2:
+                    time.sleep(1.0 * (i+1))
+        raise RuntimeError(f"接口 {names[0]} {kwargs} 失败: {last}") from last
+
+def forecast_map(df, years):
+    code = col(df, "代码", "股票代码")
+    cols = {}
+    for y in years:
+        matches = [c for c in df.columns if re.search(rf"(?<!\d){y}(?!\d)", str(c)) and ("预测每股收益" in str(c) or "预测EPS" in str(c).upper() or ("每股收益" in str(c) and "预测" in str(c)))]
+        if len(matches) == 1:
+            cols[y] = matches[0]
+    report = col(df, "研报数", "机构数", required=False)
+    result = {}
+    for r in df.to_dict("records"):
+        k = codeval(r[code])
+        result[k] = ([num(r.get(cols.get(y))) for y in years], num(r.get(report)))
+    return result, cols
+
+def dividend_map(df):
+    # 东方财富字段为每10股现金分红（税前）；只取实施方案。
+    key = col(df, "代码", "股票代码")
+    cash = col(df, "现金分红-现金分红比例", "每10股派息", "每10股派现金")
+    state = col(df, "方案进度")
+    date = col(df, "除权除息日", required=False)
+    send = col(df, "送转股份-送转总比例", required=False)
+    result = {}
+    for r in df.to_dict("records"):
+        status = str(r.get(state, ""))
+        if "实施" not in status or "取消" in status:
+            continue
+        k = codeval(r[key])
+        dps = num(r[cash]) / 10
+        s = num(r.get(send))
+        # 若存在多个实施记录，保留供人工复核；不重复累计同一报告期。
+        record = (dps, str(r.get(date, "")), bool(valid(s) and s > 0))
+        result.setdefault(k, []).append(record)
+    return result
+
+def last_full_year(today):
+    # 保守地等年报披露季结束，再切换完整年度。
+    return today.year - (1 if (today.month, today.day) >= (5, 1) else 2)
+
+def balance_period(today):
+    y, m, d = today.year, today.month, today.day
+    if m >= 11: return f"{y}0930"
+    if m >= 9: return f"{y}0630"
+    if m >= 5: return f"{y}0331"
+    return f"{y-1}0930"
+
+def load_fx(loader, override):
+    if override is not None:
+        return override, "手工输入"
+    try:
+        df = loader.fetch(["fx_realtime_em", "forex_spot_em"])
+        code, price = col(df, "代码"), col(df, "最新价")
+        for pair, inverse in [("HKDCNY", False), ("CNYHKD", True)]:
+            r = df[df[code].astype(str).str.replace("/", "", regex=False).str.upper() == pair]
+            if not r.empty:
+                v = num(r.iloc[0][price])
+                if valid(v) and v > 0:
+                    rate = 1/v if inverse else v
+                    if 0.5 < rate < 1.5:
+                        return rate, pair
+    except Exception as e:
+        print(f"外汇实时接口失败: {e}")
+    # 不悄悄使用离岸汇率或固定历史汇率。
+    print("无可靠HKD/CNY汇率：港股记录仅列为缺数据。可用 --hkd-cny 输入同日汇率。")
+    return NAN, "缺失"
+
+def calculate(row, args):
+    eps = row["eps"]
+    price = row["price_cny"]
+    payout = row["payout"]
+    debt = row["debt"]
+    ocf = row["ocf"]
+    historical_eps = row["historical_eps"]
+    reports = row["reports"]
+    tax = row["tax"]
+    missing = []
+    failed = []
+    for cond, name in [
+        (valid(price) and price > 0, "价格/汇率"),
+        (len(eps)==3 and all(valid(v) for v in eps), "三年预测EPS"),
+        (valid(payout), "三年历史派息率或人工派息假设"),
+        (valid(debt), "最新资产负债率"),
+        (len(ocf)==3 and all(valid(v) for v in ocf), "三年每股经营现金流"),
+        (len(historical_eps)==3 and all(valid(v) for v in historical_eps), "三年历史EPS"),
+        (valid(reports), "研报数"),
+    ]:
+        if not cond:
+            missing.append(name)
+    avg = statistics.mean(eps) if len(eps)==3 and all(valid(v) for v in eps) else NAN
+    pe = price/avg if valid(price) and price>0 and valid(avg) and avg>0 else NAN
+    dps = avg*payout if valid(avg) and avg>0 and valid(payout) else NAN
+    dy = dps/price*100 if valid(dps) and valid(price) and price>0 else NAN
+    net = dy*(1-tax) if valid(dy) else NAN
+    stress = dy*(1-args.haircut/100) if valid(dy) else NAN
+    stress_net = stress*(1-tax) if valid(stress) else NAN
+    stress_dps = dps*(1-args.haircut/100) if valid(dps) else NAN
+    # 财务筛选只基于税前股息率，税后另列以便A/H比较。
+    if not missing:
+        if any(v <= 0 for v in eps): failed.append("预测年度有非正盈利")
+        if any(v <= 0 for v in historical_eps): failed.append("历史年度有非正盈利")
+        if not valid(pe) or pe >= args.max_pe: failed.append("动态PE不达标")
+        if not valid(dy) or dy <= args.min_yield: failed.append("动态股息率不达标")
+        if debt >= args.max_debt or debt < 0: failed.append("资产负债率不达标")
+        if any(v <= 0 for v in ocf): failed.append("经营现金流并非连续三年为正")
+        if sum(historical_eps)>0 and sum(ocf)/sum(historical_eps)<args.min_cash_cover:
+            failed.append("经营现金流/净利润的每股近似比值偏低")
+        if reports < args.min_reports: failed.append("研报覆盖不足")
+        if eps[-1] < eps[0]*(1-args.max_eps_drop/100): failed.append("预测末年盈利下滑过大")
+        if stress < args.stress_yield: failed.append("悲观股息率不达标")
+    if row["finance"]: failed.append("金融行业另行分析")
+    if row["st"]: failed.append("ST或退市标记")
+    review = row.get("review", {})
+    verdict = str(review.get("industry_review", "")).strip().upper()
+    ownership = row["owner"]
+    # 没有经人工确认的控制人、竞争优势与行业前景，绝不标为已完成研究。
+    if missing:
+        status = "缺数据"
+    elif failed or verdict == "FAIL":
+        status = "不达标"
+    else:
+        approved = verdict=="PASS" and str(review.get("ownership_verified","")).upper()=="YES" and str(review.get("quality_verified","")).upper()=="YES"
+        if ownership != "央企" and not args.include_local:
+            status = "扩展观察（非央企或待核实）"
+        elif not approved:
+            status = "财务初筛通过·待人工研判"
+        elif dy>5 and pe<10 and debt<40:
+            status = "重点研究（理想财务阈值）"
+        else:
+            status = "研究池（最低财务阈值）"
+    return {
+        "筛选状态": status, "失败原因": "；".join(failed), "缺失字段": "；".join(missing),
+        "三年预测平均EPS_CNY":avg, "动态PE":pe, "预测每股分红_CNY":dps,
+        "动态股息率_税前_pct":dy, "动态股息率_税后_pct":net,
+        "悲观股息率_税前_pct":stress, "悲观股息率_税后_pct":stress_net,
+        "5pct股息率参考价_CNY":dps/.05 if valid(dps) else NAN,
+        "6pct股息率参考价_CNY":dps/.06 if valid(dps) else NAN,
+        "8pct股息率参考价_CNY":dps/.08 if valid(dps) else NAN,
+        "悲观情景6pct参考价_CNY":stress_dps/.06 if valid(stress_dps) else NAN,
+    }
+
+def read_reviews(path):
+    if not path:
+        return {}
+    frame = pd.read_csv(path, dtype={"a_code":str}, keep_default_na=False)
+    return {codeval(r["a_code"]):r for r in frame.to_dict("records")}
+
+def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends, debt, fx, fx_source, reviews, asof, bp, demo=False):
+    seed = {r[0]:r for r in SEED}
+    codes = list(seed) if args.universe=="seed" else sorted(set(a) | set(seed))
+    out = []
+    for code in codes:
+        pair = seed.get(code, (code,"",str(a.get(code,{}).get("名称","")),"待分类","待核实"))
+        _, hk, name, sector, owner = pair
+        info = reviews.get(code,{})
+        owner = str(info.get("owner","")).strip() or owner
+        sector = str(info.get("sector","")).strip() or sector
+        a_row = a.get(code,{})
+        if not name: name = str(a_row.get("名称",""))
+        forecast, reports = forecasts.get(code,([NAN]*3,NAN))
+        override_eps = [num(info.get(f"eps_{y}")) for y in years]
+        override_reports = all(valid(x) for x in override_eps)
+        if override_reports:
+            forecast = override_eps
+        hist, ocf, ratios = [], [], []
+        notes = []
+        for y in historical_years:
+            r = annual.get(y,{}).get(code,{})
+            ep = val(r,"每股收益","基本每股收益")
+            hist.append(ep)
+            ocf.append(val(r,"每股经营现金流量","每股经营现金流","每股经营现金流量净额"))
+            ds_map = dividends.get((y,"0630"))
+            de_map = dividends.get((y,"1231"))
+            if ds_map is None or de_map is None:
+                notes.append(f"{y}分红接口缺失")
+                ratios.append(NAN)
+                continue
+            ds = ds_map.get(code,[])
+            de = de_map.get(code,[])
+            entries = ds+de
+            # 缺失分红记录不等于零；不使用多项或送转期间的估值比率。
+            if (len(ds)>1 or len(de)>1 or any(x[2] for x in entries)):
+                notes.append(f"{y}分红多项/送转待核")
+                ratios.append(NAN)
+            elif (not entries or not valid(ep) or ep<=0 or any(not valid(x[0]) for x in entries)):
+                ratios.append(NAN)
+            else:
+                r = sum(x[0] for x in entries)/ep
+                if r<0 or r>1.2:
+                    notes.append(f"{y}派息率异常")
+                    ratios.append(NAN)
+                else:
+                    ratios.append(r)
+        p_manual = num(info.get("payout_pct"))
+        if valid(p_manual) and 0<=p_manual<=100:
+            payout = p_manual/100
+            payout_src = "人工假设"
+        elif len(ratios)==3 and all(valid(x) for x in ratios):
+            payout = min(statistics.median(ratios), args.payout_cap/100)
+            payout_src = "近三年派息率中位数（封顶）"
+        else:
+            payout = NAN
+            payout_src = "缺失·需核实分红"
+        debt_r = debt.get(code,{})
+        dr = val(debt_r,"资产负债率","ZCFZL")
+        if not valid(dr):
+            assets = val(debt_r,"资产-总资产","总资产")
+            liab = val(debt_r,"负债-总负债","总负债")
+            if valid(assets) and assets>0 and valid(liab):
+                dr = 100*liab/assets
+        a_ind = str(annual.get(historical_years[-1],{}).get(code,{}).get("所处行业",""))
+        if sector=="待分类" and a_ind:
+            sector=a_ind
+        financial = any(s in (sector+" "+a_ind) for s in ["银行","保险","证券","信托","金融服务","多元金融"])
+        st = bool(re.search(r"(^\*?ST|退市)", str(a_row.get("名称",name)),re.I))
+        legs = [("A", code, val(a_row,"最新价"), 1., args.tax_a/100)]
+        if hk:
+            legs.append(("H", hk, val(h.get(hk,{}),"最新价"), fx,args.tax_h/100))
+        for market, k, px, rate, tax in legs:
+            price = px*rate if valid(px) and px>0 and valid(rate) and rate>0 else NAN
+            metrics = calculate(dict(eps=forecast,price_cny=price,payout=payout,debt=dr,ocf=ocf,historical_eps=hist,
+                                     reports=reports,tax=tax,finance=financial,st=st,owner=owner,review=info), args)
+            if market=="H" and str(info.get("ah_rights_verified","")).upper()!="YES":
+                notes_h = "A股一致预期与分红为同发行人估算；须核对H股普通股权利、EPS及股息币种"
+                if metrics["筛选状态"] in ["重点研究（理想财务阈值）","研究池（最低财务阈值）"]:
+                    metrics["筛选状态"] = "财务初筛通过·待人工研判"
+            else:
+                notes_h = ""
+            if metrics["筛选状态"]=="缺数据":
+                # 即使失败项有缺失，也保留异常原因供排查。
+                pass
+            d = {"数据模式":"虚构演示" if demo else "接口抓取",
+                 "生成时间":asof,"市场":market,"代码":k,"A股代码":code,"名称":name,
+                 "行业":sector,"所有权_待核实":owner,"原币": "CNY" if market=="A" else "HKD",
+                 "最新价_原币":px,"HKD兑CNY":rate if market=="H" else NAN,
+                 "汇率来源":fx_source if market=="H" else "",
+                 "折合人民币股价":price,"预测年份":"/".join(map(str,years)),
+                 **{f"EPS预测_{y}":v for y,v in zip(years,forecast)},
+                 "EPS来源":"人工覆盖" if override_reports else "东方财富一致预期",
+                 "研报数":reports,
+                 "历史年度":"/".join(map(str,historical_years)),
+                 **{f"历史EPS_{y}":v for y,v in zip(historical_years,hist)},
+                 **{f"每股经营现金流_{y}":v for y,v in zip(historical_years,ocf)},
+                 **{f"历史派息率_pct_{y}":v*100 for y,v in zip(historical_years,ratios)},
+                 "估计派息率_pct":payout*100 if valid(payout) else NAN,
+                 "派息率来源":payout_src,"资产负债率_pct":dr,"负债率报告期":bp,
+                 "现金流利润比_近似":sum(ocf)/sum(hist) if all(valid(v) for v in hist+ocf) and sum(hist)>0 else NAN,
+                 "假设股息税率_pct":tax*100,"人工行业审查":info.get("industry_review","未审核"),
+                 "人工备注":info.get("notes",""),"数据备注":"；".join(notes+([notes_h] if notes_h else []))}
+            d.update(metrics)
+            for y in [5,6,8]:
+                v=d[f"{y}pct股息率参考价_CNY"]
+                d[f"{y}pct股息率参考价_原币"]=v/rate if valid(v) and valid(rate) and rate>0 else NAN
+            out.append(d)
+    return pd.DataFrame(out)
+
+def demo_data(years,hist):
+    # 独立、明确虚构的测试数据；不应被解读为任何公司的实际指标。
+    seeds = SEED[:4]
+    a,h,forecasts,annual,dividends,debt = {},{},{},{},{},{}
+    for i,(c,hk,name,sector,owner) in enumerate(seeds):
+        a[c]={"名称":name,"最新价":[20,10,16,30][i]}
+        if hk: h[hk]={"最新价":[17,9,15,26][i]}
+        forecasts[c]=([2,2.1,2.2] if i!=3 else [NAN,2,1], 12)
+        debt[c]={"资产负债率":[35,60,30,45][i]}
+        for y in hist:
+            annual.setdefault(y,{})[c]={"每股收益":2, "每股经营现金流量":2.4, "所处行业":"煤炭"}
+            dividends.setdefault((y,"0630"),{})[c]=[(0.4,"",False)]
+            dividends.setdefault((y,"1231"),{})[c]=[(0.8,"",False)]
+    return a,h,forecasts,annual,dividends,debt
+
+def args_parser():
+    p=argparse.ArgumentParser(description="HIS动态价值选股池：A股初筛及指定A/H同发行人比较")
+    p.add_argument("--universe",choices=["seed","all"],default="seed",help="预设36家公司或全A股")
+    p.add_argument("--max-pe",type=float,default=15)
+    p.add_argument("--min-yield",type=float,default=4,help="税前百分数")
+    p.add_argument("--max-debt",type=float,default=50,help="百分数")
+    p.add_argument("--haircut",type=float,default=20,help="盈利压力折减百分数")
+    p.add_argument("--stress-yield",type=float,default=3,help="压力情景税前股息率下限")
+    p.add_argument("--min-reports",type=int,default=3)
+    p.add_argument("--min-cash-cover",type=float,default=0.8,help="三年每股经营现金流/每股收益之和的近似下限")
+    p.add_argument("--max-eps-drop",type=float,default=20,help="预测末年相对首年EPS允许最大降幅")
+    p.add_argument("--payout-cap",type=float,default=80,help="自动估算的派息率上限")
+    p.add_argument("--tax-a",type=float,default=0,help="A股假设税率，非自动税务判定")
+    p.add_argument("--tax-h",type=float,default=20,help="H股假设税率，按个人实际情况修改")
+    p.add_argument("--hkd-cny",type=float,default=None,help="每港元折合人民币，可手工覆盖")
+    p.add_argument("--include-local",action="store_true",help="允许非央企进入人工审核后的研究池")
+    p.add_argument("--cache-hours",type=float,default=0,help="默认每次重新抓取；可开启本地缓存")
+    p.add_argument("--review",type=Path,help="人工审核CSV，格式由程序输出")
+    p.add_argument("--out",type=Path,default=Path("his_output"))
+    p.add_argument("--demo",action="store_true",help="仅运行虚构数据测试，不联网")
+    return p
+
+def main():
+    parser=args_parser()
+    args=parser.parse_args()
+    for name in ["min_yield","max_debt","haircut","stress_yield","max_eps_drop","payout_cap","tax_a","tax_h"]:
+        if not 0<=getattr(args,name)<=100: parser.error(f"{name} 必须在0到100之间")
+    if args.max_pe<=0 or args.min_reports<0 or args.min_cash_cover<0 or args.cache_hours<0:
+        parser.error("参数超出范围")
+    if args.hkd_cny is not None and not 0.5<args.hkd_cny<1.5:
+        parser.error("请使用每港元折合人民币的正确汇率")
+    today=dt.date.today()
+    fy=last_full_year(today)
+    historical_years=list(range(fy-2,fy+1))
+    years=list(range(today.year,today.year+3))
+    bp=balance_period(today)
+    stamp=dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    reviews=read_reviews(args.review)
+    args.out.mkdir(parents=True,exist_ok=True)
+    sources=[]
+    if args.demo:
+        a,h,forecasts,annual,dividends,debt=demo_data(years,historical_years)
+        fx,fx_source=.9,"虚构演示"
+    else:
+        import akshare as ak
+        ld=Loader(ak,args.out/"cache",args.cache_hours)
+        a=records(ld.fetch("stock_zh_a_spot_em"))
+        h={}
+        try:
+            h=records(ld.fetch("stock_hk_spot_em"),width=5)
+        except Exception as e:
+            print(f"港股行情失败，保留A股扫描: {e}")
+        try:
+            f=ld.fetch("stock_profit_forecast_em")
+            forecasts,found=forecast_map(f,years)
+        except Exception as e:
+            print(f"盈利预测缺数据: {e}",flush=True)
+            forecasts,found={},{}
+        print("预测字段:",found,flush=True)
+        if len(found)!=3:
+            print("缺少完整未来三年预测：相关股票会标为缺数据，不用静态PE填补。")
+        def optional(label, fn, fallback=None):
+            try:
+                return fn()
+            except Exception as e:
+                print(f"{label} 缺数据: {e}", flush=True)
+                return fallback if fallback is not None else {}
+        annual={}; dividends={}
+        for y in historical_years:
+            annual[y]=optional(f"{y}年报", lambda: records(ld.fetch("stock_yjbb_em",date=f"{y}1231")))
+            for suffix in ["0630","1231"]:
+                try:
+                    dividends[(y,suffix)]=dividend_map(ld.fetch("stock_fhps_em",date=f"{y}{suffix}"))
+                except Exception as e:
+                    print(f"{y}{suffix}分红接口缺失: {e}",flush=True)
+                    dividends[(y,suffix)]=None
+        debt=optional("资产负债表", lambda: records(ld.fetch("stock_zcfz_em",date=bp)))
+        fx,fx_source=load_fx(ld,args.hkd_cny)
+        sources=ld.sources
+    df=build_rows(args,years,historical_years,a,h,forecasts,annual,dividends,debt,fx,fx_source,reviews,stamp,bp,args.demo)
+    if args.demo:
+        df=df[df["A股代码"].isin(a)].copy()
+        df["名称"] = df["A股代码"].map({c:f"虚构测试公司{i+1}" for i,c in enumerate(a)})
+    order={"重点研究（理想财务阈值）":0,"研究池（最低财务阈值）":1,
+           "财务初筛通过·待人工研判":2,"扩展观察（非央企或待核实）":3,"不达标":4,"缺数据":5}
+    df["_sort"]=df["筛选状态"].map(order)
+    df=df.sort_values(["_sort","悲观股息率_税后_pct"],ascending=[True,False],na_position="last").drop(columns="_sort")
+    prefix="DEMO_" if args.demo else ""
+    df.to_csv(args.out/f"{prefix}全部结果.csv",index=False,encoding="utf-8-sig",float_format="%.4f")
+    shortlist=df[df["筛选状态"].isin(list(order)[:4])]
+    shortlist.to_csv(args.out/f"{prefix}初筛观察池.csv",index=False,encoding="utf-8-sig",float_format="%.4f")
+    template=pd.DataFrame([{"a_code":c,"name":name,"owner":owner,"sector":sector,"ownership_verified":"",
+                            "industry_review":"","quality_verified":"","ah_rights_verified":"",
+                            "payout_pct":"",**{f"eps_{y}":"" for y in years},"notes":""}
+                           for c,hk,name,sector,owner in SEED])
+    if args.universe=="all":
+        existing=set(template["a_code"])
+        extra=shortlist[~shortlist["A股代码"].isin(existing)].drop_duplicates("A股代码")
+        template=pd.concat([template,pd.DataFrame([{"a_code":r["A股代码"],"name":r["名称"],
+                                                    "owner":r["所有权_待核实"],"sector":r["行业"],
+                                                    "ownership_verified":"","industry_review":"","quality_verified":"",
+                                                    "ah_rights_verified":"","payout_pct":"",
+                                                    **{f"eps_{y}":"" for y in years},"notes":""}
+                                                   for r in extra.to_dict("records")])],ignore_index=True)
+    review_file=args.out/f"{prefix}人工审核模板.csv"
+    if not review_file.exists():
+        template.to_csv(review_file,index=False,encoding="utf-8-sig")
+    meta={"mode":"synthetic demo" if args.demo else "live API fetch","generated":stamp,
+          "forecast_years":years,"historical_years":historical_years,"balance_period":bp,
+          "fx_source":fx_source,"fx_hkd_cny":fx if valid(fx) else None,
+          "params":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},"sources":sources,
+          "limitations":["年报EPS与经营现金流采用每股口径，股本变化可影响比值。",
+                         "分红估算使用财年中报与年报实施方案，季度/特别分红、送转或重复记录须人工复核。",
+                         "一致预期不是保守盈利底线，近三年派息率不等于未来承诺。",
+                         "H股仅覆盖预设同发行人A/H配对，不覆盖纯港股；需验证股权与币种。",
+                         "行业景气、竞争优势、控制人和趋势未由自动财务指标替代。",
+                         "上游接口可能限流、改字段或返回滞后数据；不保证行情实时性。"]}
+    (args.out/f"{prefix}数据来源和参数.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
+    if args.demo: print("\n注意：以下全部为虚构测试数据，不是任何真实证券的行情或估值。")
+    print("\n筛选状态统计：")
+    print(df["筛选状态"].value_counts().to_string())
+    print("\n观察池预览：")
+    show=["市场","代码","名称","筛选状态","动态PE","动态股息率_税前_pct","悲观股息率_税后_pct"]
+    print(shortlist[show].head(30).round(2).to_string(index=False))
+    print("\n输出目录:",args.out.resolve())
+    if args.demo:
+        assert "财务初筛通过·待人工研判" in set(df["筛选状态"])
+        assert "不达标" in set(df["筛选状态"])
+        assert "缺数据" in set(df["筛选状态"])
+        sample=df[(df["A股代码"]=="601088")&(df["市场"]=="A")].iloc[0]
+        assert math.isclose(sample["动态PE"],20/2.1)
+        assert math.isclose(sample["动态股息率_税前_pct"],6.3)
+        assert math.isclose(sample["悲观股息率_税前_pct"],5.04)
+        print("离线演算与筛选逻辑自测通过。所有演示数据均为虚构。")
+if __name__=="__main__":
+    main()
