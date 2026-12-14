@@ -24,94 +24,297 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
       - uses: actions/configure-pages@v5
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Fetch public market data
+      - name: Restore prior scan state (public data only)
+        uses: actions/cache@v4
+        with:
+          path: _his_state/previous.json
+          key: his-v3-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            his-v3-state-
+      - name: Prepare snapshot publisher
+        run: |
+          cat > _publish_his.py <<'PY'
+          from pathlib import Path
+          import csv, json, math, os, re
+          from datetime import datetime, timezone
+          from urllib.parse import quote
+          import urllib.request
+
+          MAX_BYTES=45_000_000
+          now=datetime.now(timezone.utc).isoformat(timespec="seconds")
+          root=Path(".")
+          site=Path("_site")
+          state_dir=Path("_his_state")
+          state_file=state_dir/"previous.json"
+          state_dir.mkdir(exist_ok=True)
+          site.mkdir(exist_ok=True)
+          repo=os.environ["GITHUB_REPOSITORY"]
+
+          def n(v):
+              try:
+                  v=float(v)
+                  return v if math.isfinite(v) else None
+              except (ValueError,TypeError):
+                  return None
+
+          def positive(v):
+              x=n(v)
+              return x is not None and x>0
+
+          def key(r):
+              return str(r.get("市场",""))+":"+str(r.get("代码",""))
+
+          def usable(d):
+              if not isinstance(d,dict) or not isinstance(d.get("meta"),dict) or d["meta"].get("mode")!="live API fetch":
+                  return False
+              rows=d.get("rows")
+              if not isinstance(rows,list) or not 0<len(rows)<=16000:
+                  return False
+              seen=set()
+              for r in rows:
+                  if not isinstance(r,dict) or r.get("数据模式")!="接口抓取": return False
+                  m,c=r.get("市场"),str(r.get("代码",""))
+                  if m not in ("A","H") or not re.fullmatch(r"\d{6}" if m=="A" else r"\d{5}",c): return False
+                  k=key(r)
+                  if k in seen: return False
+                  seen.add(k)
+              return any(positive(r.get("最新价_原币")) for r in rows)
+
+          def read_file(p):
+              try:
+                  if p.stat().st_size>MAX_BYTES: return {}
+                  d=json.loads(p.read_text(encoding="utf-8"))
+                  return d if usable(d) else {}
+              except Exception:
+                  return {}
+
+          def timestamp(d):
+              try: return datetime.fromisoformat(d["meta"]["generated"].replace("Z","+00:00")).timestamp()
+              except Exception: return -1
+
+          def read_previous():
+              cached=read_file(state_file)
+              owner,name=repo.split("/",1)
+              url="https://"+owner.lower()+".github.io/"+quote(name)+"/snapshot.json"
+              public={}
+              try:
+                  req=urllib.request.Request(url,headers={"User-Agent":"HIS-Radar/3.0","Accept":"application/json"})
+                  with urllib.request.urlopen(req,timeout=15) as r:
+                      raw=r.read(MAX_BYTES+1)
+                  if len(raw)<=MAX_BYTES:
+                      d=json.loads(raw)
+                      if usable(d): public=d
+              except Exception as e:
+                  print("Published previous snapshot unavailable:",type(e).__name__,flush=True)
+              old=max([cached,public],key=timestamp)
+              if old:
+                  Path("previous.json").write_text(json.dumps(old,ensure_ascii=False,allow_nan=False),encoding="utf-8")
+              else:
+                  Path("previous.json").write_text("{}",encoding="utf-8")
+              print("PREVIOUS SNAPSHOT:",old.get("meta",{}).get("generated","none"),flush=True)
+              return old
+
+          def metrics(d):
+              a=[r for r in d.get("rows",[]) if r.get("市场")=="A"]
+              return {"universe":len(a),"quoted":sum(positive(r.get("最新价_原币")) for r in a),
+                      "complete":sum(r.get("自动池层级") in ("候选池","估值复核","不达标") and positive(r.get("最新价_原币")) for r in a)}
+
+          def version3(d):
+              return d.get("meta",{}).get("engine_version")=="3.0" and d.get("meta",{}).get("market_scan",{}).get("requested")=="all"
+
+          def quality(candidate,old):
+              if not usable(candidate): return False,"本次未取得可用真实行情快照"
+              if not version3(candidate): return False,"本次不是V3全市场扫描"
+              c=metrics(candidate)
+              listing=candidate["meta"].get("market_scan",{}).get("exchange_listing_count",0)
+              # Thresholds are conservative operational guards, NOT the official listed-security count.
+              if c["quoted"]<1000 or c["quoted"]<0.65*c["universe"]:
+                  return False,"A股报价覆盖不足，禁止用局部结果替换正常全市场快照"
+              if c["complete"]<20: return False,"必要财务字段的有效覆盖不足"
+              if isinstance(listing,(int,float)) and listing>=3000 and c["quoted"]<0.65*listing:
+                  return False,"报价相对交易所名单覆盖不足"
+              if usable(old) and version3(old) and old.get("history",{}).get("ready"):
+                  p=metrics(old)
+                  if c["universe"]<0.75*p["universe"] or c["quoted"]<0.75*p["quoted"] or c["complete"]<0.60*p["complete"]:
+                      return False,"覆盖量较上次有效扫描明显下降，保留原快照"
+              return True,"全市场扫描及覆盖检查通过"
+
+          PARAMS=("max_pe","min_yield","max_debt","haircut","stress_yield","min_reports","min_cash_cover",
+                  "max_eps_drop","payout_cap","tax_a","tax_h","include_local")
+          def signature(d):
+              m=d.get("meta",{})
+              p=m.get("params",{})
+              return json.dumps({"version":"3.0","years":m.get("forecast_years"),"history":m.get("historical_years"),
+                                 "params":{k:p.get(k) for k in PARAMS}},ensure_ascii=False,sort_keys=True)
+
+          def layer(r):
+              x=r.get("自动池层级")
+              return x if x in ("候选池","估值复核","不达标","缺数据") else "缺数据"
+
+          def pack(r,stamp):
+              return {"layer":layer(r),"name":r.get("名称",""),"sector":r.get("行业",""),
+                      "yield":n(r.get("保守税后股息率_pct")),"pe":n(r.get("保守PE")),
+                      "price":n(r.get("最新价_原币")),"eps":n(r.get("保守EPS")),
+                      "payout":n(r.get("保守派息率_pct")),"median":n(r.get("机构中位EPS")),
+                      "reason":str(r.get("失败原因") or r.get("缺失字段") or "满足默认保守财务条件")[:300],
+                      "confirmed":stamp,"pending":False}
+          def delta(old,new):
+              parts=[]
+              for k,label in [("price","原币股价"),("eps","保守EPS"),("payout","保守派息率"),("yield","保守税后股息率")]:
+                  a,b=old.get(k),new.get(k)
+                  if a is not None and b is not None and abs(a-b)>=.005:
+                      parts.append(f"{label} {a:.2f}→{b:.2f}"+("%" if k in ("payout","yield") else ""))
+              if (old.get("median") is None)!=(new.get("median") is None):
+                  parts.append("机构明细可用性变化，需核验")
+              return "；".join(parts[:4])
+
+          def history(old,candidate):
+              stamp=candidate["meta"]["generated"]
+              previous=old.get("history",{}) if isinstance(old.get("history"),dict) else {}
+              sig=signature(candidate)
+              comparable=bool(previous.get("ready") and previous.get("signature")==sig and isinstance(previous.get("states"),dict))
+              old_states=previous.get("states",{}) if comparable else {}
+              states={k:dict(v) for k,v in old_states.items() if isinstance(v,dict)}
+              old_events=previous.get("events",[]) if isinstance(previous.get("events"),list) else []
+              old_scans=previous.get("scans",[]) if isinstance(previous.get("scans"),list) else []
+              events=[]
+              current={key(r):r for r in candidate["rows"]}
+              def add(k,kind,p,c,reason):
+                  market,code=k.split(":",1)
+                  events.append({"time":stamp,"id":k,"market":market,"code":code,
+                                 "name":c.get("name") or p.get("name") or code,
+                                 "sector":c.get("sector") or p.get("sector") or "",
+                                 "type":kind,"from":p.get("layer","未建档"),"to":c.get("layer","缺数据"),
+                                 "old_yield":p.get("yield"),"new_yield":c.get("yield"),"reason":str(reason)[:600]})
+              for k,r in current.items():
+                  p=states.get(k,{})
+                  c=pack(r,stamp)
+                  if c["layer"]=="缺数据":
+                      # Missing data must not be treated as a confirmed exit.
+                      if p.get("layer")=="候选池" and not p.get("pending"):
+                          add(k,"数据待复核",p,c,"当前数据不完整，保留上次确认的候选状态；"+c["reason"])
+                      if p:
+                          p["pending"]=True
+                          states[k]=p
+                      continue
+                  if comparable:
+                      old_layer=p.get("layer")
+                      if c["layer"]=="候选池" and old_layer!="候选池":
+                          typ="入池" if old_layer else "新发现"
+                          reason="本次通过默认保守财务条件"+("；上次："+p["reason"] if old_layer else "；首次具备可确认的筛选结果")
+                          d=delta(p,c)
+                          add(k,typ,p,c,reason+("；"+d if d else ""))
+                      elif old_layer=="候选池" and c["layer"]!="候选池":
+                          d=delta(p,c)
+                          add(k,"出池",p,c,c["reason"]+("；"+d if d else ""))
+                      elif old_layer=="候选池" and p.get("pending") and c["layer"]=="候选池":
+                          add(k,"恢复核验",p,c,"必要数据恢复，仍满足默认候选条件")
+                      elif old_layer and old_layer!="估值复核" and c["layer"]=="估值复核":
+                          add(k,"转估值复核",p,c,c["reason"])
+                  states[k]=c
+              # A security absent from a source snapshot is not a confirmed delisting.
+              for k,p in list(states.items()):
+                  if k in current: continue
+                  if p.get("layer")=="候选池" and not p.get("pending"):
+                      add(k,"数据待复核",p,{},"本次数据源未返回该证券；不视作出池")
+                  p["pending"]=True
+                  states[k]=p
+              pending=[{"id":k,"name":v.get("name",k),"confirmed":v.get("confirmed"),
+                        "yield":v.get("yield"),"reason":"本次数据缺失或证券未返回"} for k,v in states.items()
+                       if v.get("layer")=="候选池" and v.get("pending")]
+              counts={t:sum(e["type"]==t for e in events) for t in ("入池","新发现","出池","数据待复核","恢复核验","转估值复核")}
+              run={"time":stamp,"baseline":not comparable,"counts":counts,
+                   "candidate":sum(layer(r)=="候选池" for r in current.values()),
+                   "review":sum(layer(r)=="估值复核" for r in current.values()),
+                   "missing":sum(layer(r)=="缺数据" for r in current.values()),"pending":len(pending)}
+              # 90 snapshots and up to 3000 events; retain last confirmed state per security.
+              return {"ready":True,"signature":sig,"baseline_date":previous.get("baseline_date",stamp) if comparable else stamp,
+                      "message":"本次与上次有效快照比较" if comparable else "首次全市场有效快照或筛选口径变更：建立基线，不将现有候选误报为新增",
+                      "current":run,"states":states,"pending":pending,
+                      "events":(events+old_events)[:3000],"scans":([run]+old_scans)[:90]}
+
+          def build():
+              s=Path("index.html").read_text(encoding="utf-8")
+              actions_url="https://github.com/"+repo+"/actions"
+              s=s.replace('fetch("/api/pool",{cache:"no-store"})','fetch("./snapshot.json?ts="+Date.now(),{cache:"no-store"})')
+              s=s.replace('点击更新数据可请求云端抓取；','行情由 GitHub Actions 定时更新；')
+              s=s.replace('当前未连接到云端服务；','暂无已发布的行情快照；')
+              s=s.replace('"↻ 更新数据"','"↻ 读取最新行情"').replace('"更新中…"','"读取中…"')
+              s=s.replace('市场数据云端更新<br>持仓仅保存于本浏览器','工作日定时更新<br>持仓仅保存于本浏览器')
+              s=s.replace('HIS VALUE RADAR / 云端研究工作台','HIS VALUE RADAR / 免费在线研究台')
+              s=s.replace('已连接云端数据服务','已读取 GitHub Pages 数据').replace('云端服务未连接','行情快照暂不可用')
+              s=s.replace('云端数据快照。','定时发布的行情快照。')
+              s=s.replace('<button class="btn primary" id="refresh">↻ 更新数据</button>',
+                     '<a class="btn" href="'+actions_url+'" target="_blank" rel="noopener noreferrer">手动抓取</a><button class="btn primary" id="refresh">↻ 读取最新行情</button>')
+              start=s.index('$("#refresh").onclick=async()=>')
+              end=s.index('render();loadPool();',start)
+              s=s[:start]+'''$("#refresh").onclick=async()=>{if(demo)return;busy=true;top();await loadPool();busy=false;top();toast(connected?"已读取发布的快照，请核对数据日期和更新状态。":"暂无可用快照，请查看 GitHub Actions。")};
+          '''+s[end:]
+              if 'fetch("./snapshot.json?ts="' not in s: raise RuntimeError("HTML snapshot transform missing")
+              (site/"index.html").write_text(s,encoding="utf-8")
+              old=read_file(Path("previous.json"))
+              candidate={}
+              if os.environ.get("FETCH_OK")=="true":
+                  try:
+                      with Path("fetch/全部结果.csv").open(encoding="utf-8-sig",newline="") as f:
+                          rows=list(csv.DictReader(f))
+                      meta=json.loads(Path("fetch/数据来源和参数.json").read_text(encoding="utf-8"))
+                      candidate={"rows":rows,"meta":meta}
+                  except Exception as e:
+                      print("CANDIDATE read failed:",str(e)[:160],flush=True)
+              ok,why=quality(candidate,old)
+              if ok:
+                  snap=candidate
+                  snap["history"]=history(old,snap)
+              elif usable(old):
+                  snap=old
+              elif usable(candidate):
+                  snap=candidate
+                  snap["history"]={"ready":False,"message":"本次覆盖不足，未建立全市场比较基线","events":[],"scans":[],"pending":[]}
+              else:
+                  snap={"rows":[],"meta":{},"history":{"ready":False,"message":"暂无可用真实行情数据","events":[],"scans":[],"pending":[]}}
+              for r in snap.get("rows",[]):
+                  r.pop("人工备注",None)
+                  r.pop("人工行业审查",None)
+              snap["state"]={"universe":"all" if version3(snap) else "seed","running":False,"logs":[]}
+              snap["publication"]={"checked_at":now,"ok":ok,"message":why,
+                                   "retained_previous":bool(not ok and usable(old)),"requested_universe":"all"}
+              raw=json.dumps(snap,ensure_ascii=False,allow_nan=False)
+              if len(raw.encode("utf-8"))>MAX_BYTES:
+                  raise RuntimeError("Snapshot exceeds publication safety limit")
+              (site/"snapshot.json").write_text(raw,encoding="utf-8")
+              if usable(snap):
+                  state_file.write_text(raw,encoding="utf-8")
+              (site/"robots.txt").write_text("User-agent: *\nDisallow: /\n",encoding="utf-8")
+              print("PUBLICATION:",why,"; rows",len(snap["rows"]),flush=True)
+              print("HISTORY:",snap.get("history",{}).get("message","尚未建立V3基线"),flush=True)
+              print("SCAN METRICS:",json.dumps(metrics(snap),ensure_ascii=False),flush=True)
+
+          if os.environ.get("HIS_PHASE")=="previous":
+              read_previous()
+          elif os.environ.get("HIS_PHASE")=="publish":
+              build()
+          PY
+          HIS_PHASE=previous python _publish_his.py
+      - name: Fetch public market data - all A shares
         id: fetch
         continue-on-error: true
-        timeout-minutes: 22
+        timeout-minutes: 27
         run: |
           python -m pip install -r requirements.txt
-          timeout 20m python his_screener.py --universe seed --out fetch
-      - name: Build website and validated snapshot
+          timeout 25m python his_screener.py --universe all --previous previous.json --out fetch
+      - name: Build website and validate market coverage
         env:
           FETCH_OK: ${{ steps.fetch.outcome == 'success' }}
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import csv, json, os, urllib.request, urllib.parse
-          from datetime import datetime, timezone
-          out=Path("_site")
-          out.mkdir(exist_ok=True)
-          s=Path("index.html").read_text(encoding="utf-8")
-          repo=os.environ["GITHUB_REPOSITORY"]
-          actions_url="https://github.com/"+repo+"/actions"
-          s=s.replace('fetch("/api/pool",{cache:"no-store"})','fetch("./snapshot.json?ts="+Date.now(),{cache:"no-store"})')
-          s=s.replace('点击更新数据可请求云端抓取；','行情由 GitHub Actions 定时更新；')
-          s=s.replace('当前未连接到云端服务；','暂无已发布的行情快照；')
-          s=s.replace('"↻ 更新数据"','"↻ 读取最新行情"').replace('"更新中…"','"读取中…"')
-          s=s.replace('市场数据云端更新<br>持仓仅保存于本浏览器','交易日定时更新<br>持仓仅保存于本浏览器')
-          s=s.replace('HIS VALUE RADAR / 云端研究工作台','HIS VALUE RADAR / 免费在线研究台')
-          s=s.replace('已连接云端数据服务','已读取 GitHub Pages 数据').replace('云端服务未连接','行情快照暂不可用')
-          s=s.replace('云端数据快照。','定时发布的行情快照。')
-          s=s.replace('<button class="btn primary" id="refresh">↻ 更新数据</button>',
-                 '<a class="btn" href="'+actions_url+'" target="_blank" rel="noopener noreferrer">手动抓取</a><button class="btn primary" id="refresh">↻ 读取最新行情</button>')
-          start=s.index('$("#refresh").onclick=async()=>')
-          end=s.index('render();loadPool();',start)
-          s=s[:start]+'''$("#refresh").onclick=async()=>{if(demo)return;busy=true;top();await loadPool();busy=false;top();toast(connected?"已读取发布的快照，请核对数据时间。":"暂无可用快照，请到 GitHub Actions 查看更新结果。")};
-          '''+s[end:]
-          assert 'fetch("./snapshot.json?ts="' in s
-          (out/"index.html").write_text(s,encoding="utf-8")
-          previous={}
-          owner,name=repo.split("/",1)
-          url="https://"+owner.lower()+".github.io/"+urllib.parse.quote(name)+"/snapshot.json"
-          try:
-              with urllib.request.urlopen(url,timeout=15) as response:
-                  raw=response.read(20_000_001)
-              if len(raw)<=20_000_000:
-                  previous=json.loads(raw)
-          except Exception as e:
-              print("Previous snapshot unavailable:",type(e).__name__)
-          def usable(d):
-              return (isinstance(d,dict) and isinstance(d.get("meta"),dict)
-                      and d["meta"].get("mode")=="live API fetch"
-                      and isinstance(d.get("rows"),list) and bool(d["rows"])
-                      and all(isinstance(r,dict) and r.get("数据模式")=="接口抓取" for r in d["rows"])
-                      and any(r.get("最新价_原币","").strip() for r in d["rows"]))
-          def coverage(d):
-              return sum(bool(r.get("三年预测平均EPS_CNY","").strip()) for r in d.get("rows",[]))
-          snap={"rows":[],"meta":{}}
-          result="No usable market data; publishing site without market data."
-          if usable(previous):
-              snap=previous
-              result="Retained last published snapshot."
-          if os.environ.get("FETCH_OK")=="true":
-              try:
-                  work=Path("fetch")
-                  with (work/"全部结果.csv").open(encoding="utf-8-sig",newline="") as f:
-                      rows=list(csv.DictReader(f))
-                  meta=json.loads((work/"数据来源和参数.json").read_text(encoding="utf-8"))
-                  candidate={"rows":rows,"meta":meta}
-                  if usable(candidate) and (not usable(snap) or coverage(candidate)>0 or coverage(snap)==0):
-                      snap=candidate
-                      result="Published new source snapshot."
-              except Exception as e:
-                  print("New snapshot rejected:",type(e).__name__,str(e)[:160])
-          for r in snap.get("rows",[]):
-              r.pop("人工备注",None)
-              r.pop("人工行业审查",None)
-          snap["state"]={"universe":"seed","running":False,"logs":[]}
-          snap["publication"]={"checked_at":datetime.now(timezone.utc).isoformat(),"message":result}
-          (out/"snapshot.json").write_text(json.dumps(snap,ensure_ascii=False,allow_nan=False),encoding="utf-8")
-          (out/"robots.txt").write_text("User-agent: *\nDisallow: /\n",encoding="utf-8")
-          print(result)
-          print("Rows:",len(snap["rows"]))
-          PY
+          HIS_PHASE: publish
+        run: python _publish_his.py
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
