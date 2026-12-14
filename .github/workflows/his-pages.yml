@@ -1,0 +1,127 @@
+name: HIS Radar - Publish and Update
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'his_screener.py'
+      - 'requirements.txt'
+      - '.github/workflows/his-pages.yml'
+  schedule:
+    - cron: '37 9 * * 1-5'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: his-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/configure-pages@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch public market data
+        id: fetch
+        continue-on-error: true
+        timeout-minutes: 22
+        run: |
+          python -m pip install -r requirements.txt
+          timeout 20m python his_screener.py --universe seed --out fetch
+      - name: Build website and validated snapshot
+        env:
+          FETCH_OK: ${{ steps.fetch.outcome == 'success' }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import csv, json, os, urllib.request, urllib.parse
+          from datetime import datetime, timezone
+          out=Path("_site")
+          out.mkdir(exist_ok=True)
+          s=Path("index.html").read_text(encoding="utf-8")
+          repo=os.environ["GITHUB_REPOSITORY"]
+          actions_url="https://github.com/"+repo+"/actions"
+          s=s.replace('fetch("/api/pool",{cache:"no-store"})','fetch("./snapshot.json?ts="+Date.now(),{cache:"no-store"})')
+          s=s.replace('点击更新数据可请求云端抓取；','行情由 GitHub Actions 定时更新；')
+          s=s.replace('当前未连接到云端服务；','暂无已发布的行情快照；')
+          s=s.replace('"↻ 更新数据"','"↻ 读取最新行情"').replace('"更新中…"','"读取中…"')
+          s=s.replace('市场数据云端更新<br>持仓仅保存于本浏览器','交易日定时更新<br>持仓仅保存于本浏览器')
+          s=s.replace('HIS VALUE RADAR / 云端研究工作台','HIS VALUE RADAR / 免费在线研究台')
+          s=s.replace('已连接云端数据服务','已读取 GitHub Pages 数据').replace('云端服务未连接','行情快照暂不可用')
+          s=s.replace('云端数据快照。','定时发布的行情快照。')
+          s=s.replace('<button class="btn primary" id="refresh">↻ 更新数据</button>',
+                 '<a class="btn" href="'+actions_url+'" target="_blank" rel="noopener noreferrer">手动抓取</a><button class="btn primary" id="refresh">↻ 读取最新行情</button>')
+          start=s.index('$("#refresh").onclick=async()=>')
+          end=s.index('render();loadPool();',start)
+          s=s[:start]+'''$("#refresh").onclick=async()=>{if(demo)return;busy=true;top();await loadPool();busy=false;top();toast(connected?"已读取发布的快照，请核对数据时间。":"暂无可用快照，请到 GitHub Actions 查看更新结果。")};
+          '''+s[end:]
+          assert 'fetch("./snapshot.json?ts="' in s
+          (out/"index.html").write_text(s,encoding="utf-8")
+          previous={}
+          owner,name=repo.split("/",1)
+          url="https://"+owner.lower()+".github.io/"+urllib.parse.quote(name)+"/snapshot.json"
+          try:
+              with urllib.request.urlopen(url,timeout=15) as response:
+                  raw=response.read(20_000_001)
+              if len(raw)<=20_000_000:
+                  previous=json.loads(raw)
+          except Exception as e:
+              print("Previous snapshot unavailable:",type(e).__name__)
+          def usable(d):
+              return (isinstance(d,dict) and isinstance(d.get("meta"),dict)
+                      and d["meta"].get("mode")=="live API fetch"
+                      and isinstance(d.get("rows"),list) and bool(d["rows"])
+                      and all(isinstance(r,dict) and r.get("数据模式")=="接口抓取" for r in d["rows"])
+                      and any(r.get("最新价_原币","").strip() for r in d["rows"]))
+          def coverage(d):
+              return sum(bool(r.get("三年预测平均EPS_CNY","").strip()) for r in d.get("rows",[]))
+          snap={"rows":[],"meta":{}}
+          result="No usable market data; publishing site without market data."
+          if usable(previous):
+              snap=previous
+              result="Retained last published snapshot."
+          if os.environ.get("FETCH_OK")=="true":
+              try:
+                  work=Path("fetch")
+                  with (work/"全部结果.csv").open(encoding="utf-8-sig",newline="") as f:
+                      rows=list(csv.DictReader(f))
+                  meta=json.loads((work/"数据来源和参数.json").read_text(encoding="utf-8"))
+                  candidate={"rows":rows,"meta":meta}
+                  if usable(candidate) and (not usable(snap) or coverage(candidate)>0 or coverage(snap)==0):
+                      snap=candidate
+                      result="Published new source snapshot."
+              except Exception as e:
+                  print("New snapshot rejected:",type(e).__name__,str(e)[:160])
+          for r in snap.get("rows",[]):
+              r.pop("人工备注",None)
+              r.pop("人工行业审查",None)
+          snap["state"]={"universe":"seed","running":False,"logs":[]}
+          snap["publication"]={"checked_at":datetime.now(timezone.utc).isoformat(),"message":result}
+          (out/"snapshot.json").write_text(json.dumps(snap,ensure_ascii=False,allow_nan=False),encoding="utf-8")
+          (out/"robots.txt").write_text("User-agent: *\nDisallow: /\n",encoding="utf-8")
+          print(result)
+          print("Rows:",len(snap["rows"]))
+          PY
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4
