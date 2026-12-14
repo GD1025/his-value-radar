@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-HIS 动态价值选股池 v1.0（研究工具，不构成投资建议）
+HIS 动态价值选股池 v1.2（多数据源，研究工具，不构成投资建议）
 运行: python his_screener.py --help
 依赖: pip install -U akshare pandas
 离线测试: python his_screener.py --demo
@@ -14,6 +14,7 @@ import math
 import re
 import statistics
 import time
+import urllib.request
 from pathlib import Path
 
 import pandas as pd
@@ -82,6 +83,7 @@ def col(df, *names, required=True):
 def codeval(x, width=6):
     s = str(x).strip()
     s = re.sub(r"\.0$", "", s)
+    s = re.sub(r"^(sh|sz|bj|hk)(?=\d+$)", "", s, flags=re.I)
     return s.zfill(width) if s.isdigit() else s
 
 def records(df, width=6):
@@ -121,7 +123,7 @@ class Loader:
             return df
         f = get_api(self.ak, names)
         last = None
-        for i in range(3):
+        for i in range(1):
             try:
                 print(f"读取 {f.__name__} {kwargs}", flush=True)
                 df = f(**kwargs)
@@ -134,8 +136,9 @@ class Loader:
                 return df
             except Exception as e:
                 last = e
-                if i < 2:
-                    time.sleep(1.0 * (i+1))
+                self.sources.append({"接口": names[0], "参数": kwargs,
+                                     "状态":"失败", "错误":str(e)[:240],
+                                     "抓取时间":dt.datetime.now().isoformat(timespec="seconds")})
         raise RuntimeError(f"接口 {names[0]} {kwargs} 失败: {last}") from last
 
 def forecast_map(df, years):
@@ -183,25 +186,110 @@ def balance_period(today):
     if m >= 5: return f"{y}0331"
     return f"{y-1}0930"
 
+def quote_records(df, width, provider):
+    code = col(df,"代码","股票代码","证券代码","code")
+    price = col(df,"最新价","现价","最新","price")
+    name = col(df,"名称","中文名称","股票简称","name",required=False)
+    stamp = col(df,"日期时间","时间戳","日期","时间",required=False)
+    result={}
+    for row in df.to_dict("records"):
+        k=codeval(row[code],width)
+        v=num(row[price])
+        # Never turn a suspended security's zero price or missing quote into a real valuation.
+        if not re.fullmatch(rf"\d{{{width}}}",k) or not valid(v) or v<=0:
+            continue
+        result[k]={"代码":k,"名称":str(row.get(name,"")),"最新价":v,
+                   "_quote_source":provider,"_quote_stamp":str(row.get(stamp,""))}
+    return result
+
+def load_quotes(ld, universe, today):
+    # AKShare renamed these endpoints in 1.20.46. Support old and new names.
+    # Do not invoke Eastmoney push2: it returned Push2RateLimitError in the hosted runner.
+    a,h={},{}
+    def once(names,width,provider):
+        try:
+            result=quote_records(ld.fetch(names),width,provider)
+            print(f"QUOTE {provider}: {len(result)} valid prices",flush=True)
+            return result
+        except Exception as e:
+            print(f"QUOTE {provider} unavailable: {e}",flush=True)
+            return {}
+    a=once(["stock_zh_a_spot_sina","stock_zh_a_spot"],6,"新浪财经 A股")
+    # Tencent's A+H list returns HKD H-share quotes, not the corresponding A-share price.
+    h=once(["stock_zh_ah_spot_tx","stock_zh_ah_spot"],5,"腾讯财经 A/H港股行情（延时）")
+    h_codes={hk for _,hk,*_ in SEED if hk}
+    if h_codes-set(h):
+        fallback=once(["stock_hk_spot_sina","stock_hk_spot"],5,"新浪财经 港股行情（延时）")
+        for k in h_codes:
+            if k not in h and k in fallback:
+                h[k]=fallback[k]
+    # If the bulk Sina source was unavailable or incomplete, use Tencent's
+    # documented per-security unadjusted daily history only for missing seed securities.
+    # Bound this work and stop after three consecutive failures; no IP/proxy rotation.
+    missing=[(code,name) for code,hk,name,sector,owner in SEED if code not in a]
+    if missing:
+        failures=0
+        for code,name in missing:
+            if failures>=3:
+                print("Tencent daily source stopped after three consecutive failures",flush=True)
+                break
+            try:
+                symbol=("sh" if code.startswith("6") else "sz")+code
+                data=ld.fetch("stock_zh_a_hist_tx",symbol=symbol,
+                              start_date=(today-dt.timedelta(days=12)).strftime("%Y%m%d"),
+                              end_date=today.strftime("%Y%m%d"),adjust="")
+                date_col=col(data,"date","日期")
+                close_col=col(data,"close","收盘")
+                d=data.copy()
+                d["_date"]=pd.to_datetime(d[date_col],errors="coerce")
+                d=d[d["_date"].notna()].sort_values("_date")
+                if d.empty: raise ValueError("No dated closing prices")
+                r=d.iloc[-1]
+                date=r["_date"].date()
+                px=num(r[close_col])
+                if not valid(px) or px<=0 or not 0<=(today-date).days<=7:
+                    raise ValueError("Missing, invalid or stale daily closing price")
+                a[code]={"代码":code,"名称":name,"最新价":px,
+                         "_quote_source":"腾讯财经 不复权日线收盘价",
+                         "_quote_stamp":date.isoformat()}
+                failures=0
+                time.sleep(.5)
+            except Exception as e:
+                failures+=1
+                print(f"QUOTE {code} daily fallback unavailable: {e}",flush=True)
+    a_count=sum(c in a for c,_,*rest in SEED)
+    h_count=sum(c in h for c in h_codes)
+    print(f"QUOTE COVERAGE: seed A {a_count}/{len(SEED)}, H {h_count}/{len(h_codes)}",flush=True)
+    if universe=="all" and len(a)<1000:
+        print("WARNING: all-market Sina unavailable; only partial A-share data collected.",flush=True)
+    if not a and not h:
+        print("WARNING: all quote sources unavailable; financial fields may still be collected.",flush=True)
+    return a,h
+
 def load_fx(loader, override):
     if override is not None:
-        return override, "手工输入"
+        return override,"手工输入"
+    url="https://api.frankfurter.dev/v2/rate/HKD/CNY"
     try:
-        df = loader.fetch(["fx_realtime_em", "forex_spot_em"])
-        code, price = col(df, "代码"), col(df, "最新价")
-        for pair, inverse in [("HKDCNY", False), ("CNYHKD", True)]:
-            r = df[df[code].astype(str).str.replace("/", "", regex=False).str.upper() == pair]
-            if not r.empty:
-                v = num(r.iloc[0][price])
-                if valid(v) and v > 0:
-                    rate = 1/v if inverse else v
-                    if 0.5 < rate < 1.5:
-                        return rate, pair
+        req=urllib.request.Request(url,headers={"Accept":"application/json","User-Agent":"HIS-Radar/1.2"})
+        with urllib.request.urlopen(req,timeout=12) as response:
+            data=json.loads(response.read(65536))
+        rate=num(data.get("rate"))
+        date=dt.date.fromisoformat(data["date"])
+        today=dt.date.today()
+        if (data.get("base")!="HKD" or data.get("quote")!="CNY" or
+            not valid(rate) or not .5<rate<1.5 or not 0<=(today-date).days<=7):
+            raise ValueError("Invalid or stale HKD/CNY reference rate")
+        source="Frankfurter 参考汇率 "+date.isoformat()
+        loader.sources.append({"接口":"Frankfurter v2 HKD/CNY","数据日期":date.isoformat(),
+                              "抓取时间":dt.datetime.now().isoformat(timespec="seconds"),
+                              "缓存":False})
+        print("FX:",source,rate,flush=True)
+        return rate,source
     except Exception as e:
-        print(f"外汇实时接口失败: {e}")
-    # 不悄悄使用离岸汇率或固定历史汇率。
-    print("无可靠HKD/CNY汇率：港股记录仅列为缺数据。可用 --hkd-cny 输入同日汇率。")
-    return NAN, "缺失"
+        print(f"FX unavailable: {e}",flush=True)
+        loader.sources.append({"接口":"Frankfurter v2 HKD/CNY","状态":"失败","错误":str(e)[:240]})
+    return NAN,"缺失（可在网页设置中手动输入核实的汇率）"
 
 def calculate(row, args):
     eps = row["eps"]
@@ -367,10 +455,15 @@ def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends
             if metrics["筛选状态"]=="缺数据":
                 # 即使失败项有缺失，也保留异常原因供排查。
                 pass
+            quote_row=a_row if market=="A" else h.get(k,{})
+            quote_source=quote_row.get("_quote_source","虚构演示" if demo else "缺失")
+            quote_stamp=quote_row.get("_quote_stamp","")
+            quote_note=f"行情来源：{quote_source}"+(f"；原始行情日期/时间：{quote_stamp}" if quote_stamp else "")
             d = {"数据模式":"虚构演示" if demo else "接口抓取",
                  "生成时间":asof,"市场":market,"代码":k,"A股代码":code,"名称":name,
                  "行业":sector,"所有权_待核实":owner,"原币": "CNY" if market=="A" else "HKD",
-                 "最新价_原币":px,"HKD兑CNY":rate if market=="H" else NAN,
+                 "最新价_原币":px,"行情来源":quote_source,"行情原始时间":quote_stamp,
+                 "HKD兑CNY":rate if market=="H" else NAN,
                  "汇率来源":fx_source if market=="H" else "",
                  "折合人民币股价":price,"预测年份":"/".join(map(str,years)),
                  **{f"EPS预测_{y}":v for y,v in zip(years,forecast)},
@@ -384,7 +477,7 @@ def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends
                  "派息率来源":payout_src,"资产负债率_pct":dr,"负债率报告期":bp,
                  "现金流利润比_近似":sum(ocf)/sum(hist) if all(valid(v) for v in hist+ocf) and sum(hist)>0 else NAN,
                  "假设股息税率_pct":tax*100,"人工行业审查":info.get("industry_review","未审核"),
-                 "人工备注":info.get("notes",""),"数据备注":"；".join(notes+([notes_h] if notes_h else []))}
+                 "人工备注":info.get("notes",""),"数据备注":"；".join([quote_note]+notes+([notes_h] if notes_h else []))}
             d.update(metrics)
             for y in [5,6,8]:
                 v=d[f"{y}pct股息率参考价_CNY"]
@@ -453,12 +546,7 @@ def main():
     else:
         import akshare as ak
         ld=Loader(ak,args.out/"cache",args.cache_hours)
-        a=records(ld.fetch("stock_zh_a_spot_em"))
-        h={}
-        try:
-            h=records(ld.fetch("stock_hk_spot_em"),width=5)
-        except Exception as e:
-            print(f"港股行情失败，保留A股扫描: {e}")
+        a,h=load_quotes(ld,args.universe,today)
         try:
             f=ld.fetch("stock_profit_forecast_em")
             forecasts,found=forecast_map(f,years)
@@ -515,6 +603,7 @@ def main():
     if not review_file.exists():
         template.to_csv(review_file,index=False,encoding="utf-8-sig")
     meta={"mode":"synthetic demo" if args.demo else "live API fetch","generated":stamp,
+          "engine_version":"1.2","quote_coverage":{"A":len(a),"H":len(h)},
           "forecast_years":years,"historical_years":historical_years,"balance_period":bp,
           "fx_source":fx_source,"fx_hkd_cny":fx if valid(fx) else None,
           "params":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},"sources":sources,
@@ -523,6 +612,9 @@ def main():
                          "一致预期不是保守盈利底线，近三年派息率不等于未来承诺。",
                          "H股仅覆盖预设同发行人A/H配对，不覆盖纯港股；需验证股权与币种。",
                          "行业景气、竞争优势、控制人和趋势未由自动财务指标替代。",
+                         "新浪/腾讯行情可能延时；备用日线使用不复权收盘价，不是实时价。",
+                         "港币汇率为独立参考汇率，可能与证券报价时点不同。",
+                         "全市场报价失败时仅对预设A股做有限备用日线查询。",
                          "上游接口可能限流、改字段或返回滞后数据；不保证行情实时性。"]}
     (args.out/f"{prefix}数据来源和参数.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
     if args.demo: print("\n注意：以下全部为虚构测试数据，不是任何真实证券的行情或估值。")
