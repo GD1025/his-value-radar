@@ -1,1249 +1,632 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-HIS 动态价值选股池 v5.0（传统行业研究白名单）
-运行: python his_screener.py --help
-依赖: pip install -U akshare pandas
-离线测试: python his_screener.py --demo
-"""
-import argparse
-import datetime as dt
-import hashlib
-import json
-import math
-import re
-import statistics
-import time
-import urllib.request
+# HIS V6: A-share research only. All prices and financial inputs are dated.
+# No fake live rows. Daily jobs never download financial history.
+import argparse, csv, datetime as dt, io, json, math, re, statistics, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from zoneinfo import ZoneInfo
+from urllib.request import Request, urlopen
+from urllib.parse import urlencode
 
-import pandas as pd
-
-# 预设研究名单；所属集团和行业仅为初始标签，须核验最新控制人、
-# 重大资产重组、上市状态及A/H普通股权利。不是已经达标的推荐名单。
-# A股代码, H股代码(同一发行人), 名称, 行业, 初始属性
-SEED = [
-    ('601088', '01088', '中国神华', '煤炭', '央企'),
-    ('601898', '01898', '中煤能源', '煤炭', '央企'),
-    ('601225', '', '陕西煤业', '煤炭', '地方国企'),
-    ('600188', '01171', '兖矿能源', '煤炭', '地方国企'),
-    ('000983', '', '山西焦煤', '煤炭', '地方国企'),
-    ('601857', '00857', '中国石油', '油气', '央企'),
-    ('600938', '00883', '中国海油', '油气', '央企'),
-    ('600028', '00386', '中国石化', '油气', '央企'),
-    ('601919', '01919', '中远海控', '集运', '央企'),
-    ('600026', '01138', '中远海能', '油运', '央企'),
-    ('601872', '', '招商轮船', '油运/干散货', '央企'),
-    ('600941', '00941', '中国移动', '通信', '央企'),
-    ('601728', '00728', '中国电信', '通信', '央企'),
-    ('600050', '', '中国联通', '通信', '央企'),
-    ('600900', '', '长江电力', '水电', '央企'),
-    ('600025', '', '华能水电', '水电', '央企'),
-    ('600886', '', '国投电力', '电力', '央企'),
-    ('600795', '', '国电电力', '电力', '央企'),
-    ('601985', '', '中国核电', '核电', '央企'),
-    ('003816', '01816', '中国广核', '核电', '央企'),
-    ('600011', '00902', '华能国际', '火电', '央企'),
-    ('600027', '01071', '华电国际', '火电', '央企'),
-    ('601600', '02600', '中国铝业', '有色金属', '央企'),
-    ('600362', '00358', '江西铜业', '有色金属', '地方国企'),
-    ('601899', '02899', '紫金矿业', '有色金属', '地方国企'),
-    ('601006', '', '大秦铁路', '铁路', '央企'),
-    ('601816', '', '京沪高铁', '铁路', '央企'),
-    ('601298', '06198', '青岛港', '港口', '地方国企'),
-    ('600018', '', '上港集团', '港口', '地方国企'),
-    ('600377', '00177', '宁沪高速', '高速公路', '地方国企'),
-    ('600350', '', '山东高速', '高速公路', '地方国企'),
-]
-MOAT = {'601088': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '601898': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '601225': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '600188': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '000983': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '601857': {'type': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, '600938': {'type': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, '600028': {'type': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, '601919': {'type': '周期竞争优势', 'basis': '航线网络、规模、联盟与成本；运价由供需及运力周期决定'}, '600026': {'type': '周期竞争优势', 'basis': '船队规模、客户与航线；运价高度周期性'}, '601872': {'type': '周期竞争优势', 'basis': '船队、运营和客户规模；运价高度周期性'}, '600941': {'type': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, '601728': {'type': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, '600050': {'type': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, '600900': {'type': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, '600025': {'type': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, '600886': {'type': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, '600795': {'type': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, '601985': {'type': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, '003816': {'type': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, '600011': {'type': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, '600027': {'type': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, '601600': {'type': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, '600362': {'type': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, '601899': {'type': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, '601006': {'type': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, '601816': {'type': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, '601298': {'type': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, '600018': {'type': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, '600377': {'type': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}, '600350': {'type': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}}
-NAN = float("nan")
-
-def num(x):
+UNIVERSE = [{'code': '601088', 'name': '中国神华', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '601898', 'name': '中煤能源', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '601225', 'name': '陕西煤业', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '600188', 'name': '兖矿能源', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '000983', 'name': '山西焦煤', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '601857', 'name': '中国石油', 'sector': '油气', 'moat': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, {'code': '600938', 'name': '中国海油', 'sector': '油气', 'moat': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, {'code': '600028', 'name': '中国石化', 'sector': '油气', 'moat': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, {'code': '601919', 'name': '中远海控', 'sector': '集运', 'moat': '周期竞争优势', 'basis': '航线网络、规模、联盟与成本；运价由供需及运力周期决定'}, {'code': '600026', 'name': '中远海能', 'sector': '油运', 'moat': '周期竞争优势', 'basis': '船队规模、客户与航线；运价高度周期性'}, {'code': '601872', 'name': '招商轮船', 'sector': '油运/干散货', 'moat': '周期竞争优势', 'basis': '船队、运营和客户规模；运价高度周期性'}, {'code': '600941', 'name': '中国移动', 'sector': '通信', 'moat': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, {'code': '601728', 'name': '中国电信', 'sector': '通信', 'moat': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, {'code': '600050', 'name': '中国联通', 'sector': '通信', 'moat': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, {'code': '600900', 'name': '长江电力', 'sector': '水电', 'moat': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, {'code': '600025', 'name': '华能水电', 'sector': '水电', 'moat': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, {'code': '600886', 'name': '国投电力', 'sector': '电力', 'moat': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, {'code': '600795', 'name': '国电电力', 'sector': '电力', 'moat': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, {'code': '601985', 'name': '中国核电', 'sector': '核电', 'moat': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, {'code': '003816', 'name': '中国广核', 'sector': '核电', 'moat': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, {'code': '600011', 'name': '华能国际', 'sector': '火电', 'moat': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, {'code': '600027', 'name': '华电国际', 'sector': '火电', 'moat': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, {'code': '601600', 'name': '中国铝业', 'sector': '有色金属', 'moat': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, {'code': '600362', 'name': '江西铜业', 'sector': '有色金属', 'moat': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, {'code': '601899', 'name': '紫金矿业', 'sector': '有色金属', 'moat': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, {'code': '601006', 'name': '大秦铁路', 'sector': '铁路', 'moat': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, {'code': '601816', 'name': '京沪高铁', 'sector': '铁路', 'moat': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, {'code': '601298', 'name': '青岛港', 'sector': '港口', 'moat': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, {'code': '600018', 'name': '上港集团', 'sector': '港口', 'moat': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, {'code': '600377', 'name': '宁沪高速', 'sector': '高速公路', 'moat': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}, {'code': '600350', 'name': '山东高速', 'sector': '高速公路', 'moat': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}]
+CODES={x["code"]:x for x in UNIVERSE}
+TODAY=dt.datetime.now(ZoneInfo("Asia/Shanghai")).date()
+NOW=dt.datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+FY=TODAY.year-(1 if TODAY.month>=5 else 2)
+CYCLIC={"煤炭","油气","集运","油运","油运/干散货","有色金属"}
+UTILITY={"水电","电力","核电","火电","铁路","港口","高速公路"}
+HEAD={"User-Agent":"Mozilla/5.0","Accept":"*/*"}
+def n(x):
     try:
-        v = float(str(x).replace(",", "").replace("%", "").strip())
-        return v if math.isfinite(v) else NAN
-    except (ValueError, TypeError):
-        return NAN
-
-def valid(x):
-    return math.isfinite(num(x))
-
-def col(df, *names, required=True):
-    for name in names:
-        if name in df.columns:
-            return name
-    if required:
-        raise ValueError(f"缺少字段 {names}；接口返回字段: {list(df.columns)}")
-    return None
-
-def codeval(x, width=6):
-    s = str(x).strip()
-    s = re.sub(r"\.0$", "", s)
-    s = re.sub(r"^(sh|sz|bj|hk)(?=\d+$)", "", s, flags=re.I)
-    return s.zfill(width) if s.isdigit() else s
-
-def records(df, width=6):
-    key = col(df, "代码", "股票代码", "证券代码", "code")
-    data = df.copy()
-    data[key] = data[key].map(lambda x: codeval(x, width))
-    return {r[key]: r for r in data.to_dict("records")}
-
-def val(row, *names):
-    for n in names:
-        if n in row:
-            return num(row[n])
-    return NAN
-
-def get_api(ak, names):
-    for n in names:
-        f = getattr(ak, n, None)
-        if callable(f):
-            return f
-    raise RuntimeError(f"AKShare版本缺少接口: {names}。请更新库。")
-
-class Loader:
-    def __init__(self, ak, cache, hours):
-        self.ak, self.cache, self.hours = ak, cache, hours
-        cache.mkdir(parents=True, exist_ok=True)
-        self.sources = []
-        self.focus = False
-        self.force_financial = False
-        self.financial_ages = {}
-    def fetch(self, names, **kwargs):
-        if isinstance(names, str):
-            names = [names]
-        ident = names[0] + json.dumps(kwargs, sort_keys=True, ensure_ascii=False)
-        path = self.cache / (hashlib.sha256(ident.encode()).hexdigest()[:18] + ".csv")
-        ttl=self.hours
-        finance=names[0] in {"stock_profit_forecast_em","stock_yjbb_em","stock_fhps_em","stock_zcfz_em"}
-        if self.focus and finance:
-            ttl=0 if self.force_financial else (72 if names[0]=="stock_profit_forecast_em" else 168 if names[0]=="stock_zcfz_em" else 336)
-        if ttl > 0 and path.exists() and 0<=time.time()-path.stat().st_mtime<=ttl*3600:
-            df = pd.read_csv(path, dtype=str, keep_default_na=False)
-            stamp = dt.datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
-            self.sources.append({"接口": names[0], "参数": kwargs, "抓取时间": stamp, "缓存": True})
-            if finance:self.financial_ages[ident]={"interface":names[0],"params":kwargs,"fetched":stamp,"cached":True}
-            print(f"缓存 {names[0]} {kwargs}: {len(df)} 行", flush=True)
-            return df
-        f = get_api(self.ak, names)
-        last = None
-        for i in range(1):
-            try:
-                print(f"读取 {f.__name__} {kwargs}", flush=True)
-                df = f(**kwargs)
-                if not isinstance(df, pd.DataFrame) or df.empty:
-                    raise ValueError("接口返回空数据")
-                if self.focus and finance:
-                    ck=col(df,"代码","股票代码","证券代码","code")
-                    df=df[df[ck].map(codeval).isin({c for c,*_ in SEED})].copy()
-                    if df.empty: raise ValueError("白名单股票数据为空")
-                temp=path.with_suffix(".tmp")
-                df.to_csv(temp,index=False,encoding="utf-8")
-                temp.replace(path)
-                if finance:self.financial_ages[ident]={"interface":names[0],"params":kwargs,"fetched":dt.datetime.now().isoformat(timespec="seconds"),"cached":False}
-                self.sources.append({"接口": f.__name__, "参数": kwargs,
-                                     "抓取时间": dt.datetime.now().isoformat(timespec="seconds"), "缓存": False})
-                time.sleep(0.35)
-                return df
-            except Exception as e:
-                last = e
-                self.sources.append({"接口": names[0], "参数": kwargs,
-                                     "状态":"失败", "错误":str(e)[:240],
-                                     "抓取时间":dt.datetime.now().isoformat(timespec="seconds")})
-        raise RuntimeError(f"接口 {names[0]} {kwargs} 失败: {last}") from last
-
-def forecast_map(df, years):
-    code = col(df, "代码", "股票代码")
-    cols = {}
-    for y in years:
-        matches = [c for c in df.columns if re.search(rf"(?<!\d){y}(?!\d)", str(c)) and ("预测每股收益" in str(c) or "预测EPS" in str(c).upper() or ("每股收益" in str(c) and "预测" in str(c)))]
-        if len(matches) == 1:
-            cols[y] = matches[0]
-    report = col(df, "研报数", "机构数", required=False)
-    result = {}
-    for r in df.to_dict("records"):
-        k = codeval(r[code])
-        result[k] = ([num(r.get(cols.get(y))) for y in years], num(r.get(report)))
-    return result, cols
-
-def dividend_map(df):
-    # 东方财富字段为每10股现金分红（税前）；只取实施方案。
-    key = col(df, "代码", "股票代码")
-    cash = col(df, "现金分红-现金分红比例", "每10股派息", "每10股派现金")
-    state = col(df, "方案进度")
-    date = col(df, "除权除息日", required=False)
-    send = col(df, "送转股份-送转总比例", required=False)
-    result = {}
-    for r in df.to_dict("records"):
-        status = str(r.get(state, ""))
-        if "实施" not in status or "取消" in status or "未实施" in status:
-            continue
-        k = codeval(r[key])
-        dps = num(r[cash]) / 10
-        s = num(r.get(send))
-        # 若存在多个实施记录，保留供人工复核；不重复累计同一报告期。
-        record = (dps, str(r.get(date, "")), bool(valid(s) and s > 0))
-        result.setdefault(k, []).append(record)
-    return result
-
-def last_full_year(today):
-    # 保守地等年报披露季结束，再切换完整年度。
-    return today.year - (1 if (today.month, today.day) >= (5, 1) else 2)
-
-def balance_period(today):
-    y, m, d = today.year, today.month, today.day
-    if m >= 11: return f"{y}0930"
-    if m >= 9: return f"{y}0630"
-    if m >= 5: return f"{y}0331"
-    return f"{y-1}0930"
-
-def quote_records(df, width, provider):
-    code = col(df,"代码","股票代码","证券代码","code")
-    price = col(df,"最新价","现价","最新","price")
-    name = col(df,"名称","中文名称","股票简称","name",required=False)
-    stamp = col(df,"日期时间","时间戳","日期","时间",required=False)
+        if x is None or isinstance(x,bool):return None
+        y=float(str(x).replace(",","").replace("%",""))
+        return y if math.isfinite(y) else None
+    except (ValueError,TypeError):return None
+def good(x):return x is not None and isinstance(x,(int,float)) and math.isfinite(x)
+def positive(x):return good(x) and x>0
+def date(x):
+    try:return dt.date.fromisoformat(str(x)[:10])
+    except (ValueError,TypeError):return None
+def age(x):
+    d=date(x)
+    return (TODAY-d).days if d else 99999
+def ratio(a,b):return a/b if good(a) and positive(b) else None
+def avg(xs):return statistics.mean(xs) if xs and all(good(x) for x in xs) else None
+def median(xs):return statistics.median(xs) if xs and all(good(x) for x in xs) else None
+def quantile(xs,q):
+    if not xs or not all(good(x) for x in xs):return None
+    a=sorted(xs);i=(len(a)-1)*q;j=int(i)
+    return a[j]+(a[min(j+1,len(a)-1)]-a[j])*(i-j)
+def fmt(x,d=2):return f"{x:.{d}f}" if good(x) else "缺数据"
+def symbol(c):return ("sh" if c.startswith("6") else "sz")+c
+def save(path,obj):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    temp=path.with_suffix(".tmp")
+    temp.write_text(json.dumps(obj,ensure_ascii=False,allow_nan=False,separators=(",",":")),encoding="utf-8")
+    temp.replace(path)
+def load(path,default):
+    try:return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError,ValueError):return default
+def http(url,params=None,referer=None,timeout=8):
+    if params:url+="?"+urlencode(params)
+    headers={**HEAD}
+    if referer:headers["Referer"]=referer
+    with urlopen(Request(url,headers=headers),timeout=timeout) as r:
+        b=r.read(8_000_001)
+        if len(b)>8_000_000:raise ValueError("响应过大")
+        return b
+def parse_quotes(raw):
     result={}
-    for row in df.to_dict("records"):
-        k=codeval(row[code],width)
-        v=num(row[price])
-        # Never turn a suspended security's zero price or missing quote into a real valuation.
-        if not re.fullmatch(rf"\d{{{width}}}",k) or not valid(v) or v<=0:
-            continue
-        result[k]={"代码":k,"名称":str(row.get(name,"")),"最新价":v,
-                   "_quote_source":provider,"_quote_stamp":str(row.get(stamp,""))}
+    for sym,body in re.findall(r'v_((?:sh|sz)\d{6})="([^"]*)"',raw):
+        f=body.split("~");c=sym[2:]
+        if c not in CODES or sym!=symbol(c) or len(f)<31 or f[2]!=c:continue
+        p=n(f[3]);d=date(f[30][:4]+"-"+f[30][4:6]+"-"+f[30][6:8])
+        if not positive(p) or not d or not 0<=(TODAY-d).days<=10:continue
+        cap=n(f[45]) if len(f)>45 else None;flt=n(f[44]) if len(f)>44 else None
+        if not (positive(cap) and good(flt) and 0<=flt<=cap*1.01 and 1e6<=cap*1e8/p<=1e12):cap=None
+        result[c]={"price":p,"cap":cap,"date":d.isoformat(),"time":f[30],"source":"腾讯财经公开A股报价"}
     return result
-
-
-def targeted_quotes_parse(raw,today):
-    a,h={},{}
-    expected={tencent_symbol(c):(c,n,"A") for c,hk,n,*_ in SEED}
-    expected.update({"hk"+hk:(hk,n,"H") for c,hk,n,*_ in SEED if hk})
-    for sym,body in re.findall(r'v_((?:sh|sz|bj)\d{6}|hk\d{5})="([^"]*)"',raw):
-        if sym not in expected: continue
-        code,name,market=expected[sym]
-        f=body.split("~")
-        if len(f)<31 or codeval(f[2],6 if market=="A" else 5)!=code: continue
-        px=num(f[3])
-        # Tencent A uses YYYYMMDDhhmmss; H may use YYYY/MM/DD hh:mm:ss.
-        raw_date=f[30].strip()
-        match=re.match(r"^(\d{4})[/-]?(\d{2})[/-]?(\d{2})(?:\D|\d|$)",raw_date)
-        d=parse_day("-".join(match.groups())) if match else None
-        if not (valid(px) and px>0 and d and 0<=(today-d).days<=7): continue
-        row={"代码":code,"名称":name,"最新价":px,"_quote_source":"腾讯财经白名单批量报价（可能延时）","_quote_stamp":d.isoformat()+" "+raw_date}
-        if market=="A" and len(f)>45:
-            cap,flt=num(f[45]),num(f[44])
-            if valid(cap) and cap>0 and valid(flt) and 0<=flt<=cap*1.01 and 1e6<=cap*1e8/px<=1e12:
-                row.update(_cap_yi=cap,_cap_source="腾讯A股总市值（亿人民币；A/H共用）",_cap_date=d.isoformat())
-        (a if market=="A" else h)[code]=row
-    return a,h
-
-def load_focus_quotes(ld,today):
-    import requests
-    symbols=[tencent_symbol(c) for c,*_ in SEED]+["hk"+hk for _,hk,*_ in SEED if hk]
-    a,h={},{}
-    with requests.Session() as session:
-        for i in range(0,len(symbols),40):
-            try:
-                response=session.get("https://qt.gtimg.cn/q="+",".join(symbols[i:i+40]),
-                    headers={"Referer":"https://gu.qq.com/","User-Agent":"Mozilla/5.0"},timeout=(4,8))
-                response.raise_for_status()
-                aa,hh=targeted_quotes_parse(response.content.decode("gb18030",errors="replace"),today)
-                a.update(aa);h.update(hh)
-            except Exception as e:
-                print("FOCUS QUOTE batch failed:",str(e)[:160],flush=True)
-                ld.sources.append({"接口":"腾讯白名单批量行情","状态":"失败","错误":str(e)[:160]})
-                break
-            time.sleep(.35)
-    # Limited targeted Sina A-share fallback, not an all-market request.
-    missing=[c for c,*_ in SEED if c not in a]
+def quotes():
+    a={}
+    try:a=parse_quotes(http("https://qt.gtimg.cn/q="+",".join(map(symbol,CODES)),referer="https://gu.qq.com/").decode("gb18030",errors="replace"))
+    except Exception as e:print("Tencent quote unavailable:",str(e)[:180],flush=True)
+    missing=[c for c in CODES if c not in a]
     if missing:
         try:
-            names={c:n for c,hk,n,*_ in SEED}
-            r=requests.get("https://hq.sinajs.cn/list="+",".join(map(tencent_symbol,missing)),
-                headers={"Referer":"https://finance.sina.com.cn/","User-Agent":"Mozilla/5.0"},timeout=(4,8))
-            r.raise_for_status()
-            for sym,body in re.findall(r'var hq_str_((?:sh|sz|bj)\d{6})="([^"]*)"',r.content.decode("gb18030",errors="replace")):
-                code=sym[2:];f=body.split(",")
-                if code not in missing or len(f)<32:continue
-                px=num(f[3]);d=parse_day(f[30])
-                if valid(px) and px>0 and d and 0<=(today-d).days<=7:
-                    a[code]={"代码":code,"名称":names[code],"最新价":px,"_quote_source":"新浪白名单备用报价（市值未核实）","_quote_stamp":d.isoformat()+" "+f[31]}
-        except Exception as e:
-            print("FOCUS Sina fallback unavailable:",str(e)[:150],flush=True)
-    ld.sources.append({"接口":"腾讯白名单批量行情及新浪定向A股备用","A有效报价":len(a),"H有效报价":len(h),"目标证券数":len(symbols)})
-    print("FOCUS QUOTES:",len(a),len(h),"/",len(symbols),flush=True)
-    return a,h
-
-
-def load_quotes(ld, universe, today):
-    if universe=='seed':return load_focus_quotes(ld,today)
-    # AKShare renamed these endpoints in 1.20.46. Support old and new names.
-    # Do not invoke Eastmoney push2: it returned Push2RateLimitError in the hosted runner.
-    a,h={},{}
-    def once(names,width,provider):
-        try:
-            result=quote_records(ld.fetch(names),width,provider)
-            print(f"QUOTE {provider}: {len(result)} valid prices",flush=True)
-            return result
-        except Exception as e:
-            print(f"QUOTE {provider} unavailable: {e}",flush=True)
-            return {}
-    a=once(["stock_zh_a_spot_sina","stock_zh_a_spot"],6,"新浪财经 A股")
-    # Tencent's A+H list returns HKD H-share quotes, not the corresponding A-share price.
-    h=once(["stock_zh_ah_spot_tx","stock_zh_ah_spot"],5,"腾讯财经 A/H港股行情（延时）")
-    h_codes={hk for _,hk,*_ in SEED if hk}
-    if h_codes-set(h):
-        fallback=once(["stock_hk_spot_sina","stock_hk_spot"],5,"新浪财经 港股行情（延时）")
-        for k in (fallback if universe=="all" else h_codes):
-            if k not in h and k in fallback:
-                h[k]=fallback[k]
-    # If the bulk Sina source was unavailable or incomplete, use Tencent's
-    # documented per-security unadjusted daily history only for missing seed securities.
-    # Bound this work and stop after three consecutive failures; no IP/proxy rotation.
-    missing=[(code,name) for code,hk,name,sector,owner in SEED if code not in a]
-    if missing:
-        failures=0
-        for code,name in missing:
-            if failures>=3:
-                print("Tencent daily source stopped after three consecutive failures",flush=True)
-                break
-            try:
-                symbol=("sh" if code.startswith("6") else "sz")+code
-                data=ld.fetch("stock_zh_a_hist_tx",symbol=symbol,
-                              start_date=(today-dt.timedelta(days=12)).strftime("%Y%m%d"),
-                              end_date=today.strftime("%Y%m%d"),adjust="")
-                date_col=col(data,"date","日期")
-                close_col=col(data,"close","收盘")
-                d=data.copy()
-                d["_date"]=pd.to_datetime(d[date_col],errors="coerce")
-                d=d[d["_date"].notna()].sort_values("_date")
-                if d.empty: raise ValueError("No dated closing prices")
-                r=d.iloc[-1]
-                date=r["_date"].date()
-                px=num(r[close_col])
-                if not valid(px) or px<=0 or not 0<=(today-date).days<=7:
-                    raise ValueError("Missing, invalid or stale daily closing price")
-                a[code]={"代码":code,"名称":name,"最新价":px,
-                         "_quote_source":"腾讯财经 不复权日线收盘价",
-                         "_quote_stamp":date.isoformat()}
-                failures=0
-                time.sleep(.5)
-            except Exception as e:
-                failures+=1
-                print(f"QUOTE {code} daily fallback unavailable: {e}",flush=True)
-    a_count=sum(c in a for c,_,*rest in SEED)
-    h_count=sum(c in h for c in h_codes)
-    print(f"QUOTE COVERAGE: seed A {a_count}/{len(SEED)}, H {h_count}/{len(h_codes)}",flush=True)
-    if universe=="all" and len(a)<1000:
-        print("WARNING: all-market Sina unavailable; only partial A-share data collected.",flush=True)
-    if not a and not h:
-        print("WARNING: all quote sources unavailable; financial fields may still be collected.",flush=True)
-    return a,h
-
-def load_fx(loader, override):
-    if override is not None:
-        return override,"手工输入"
-    url="https://api.frankfurter.dev/v2/rate/HKD/CNY"
-    try:
-        req=urllib.request.Request(url,headers={"Accept":"application/json","User-Agent":"HIS-Radar/1.2"})
-        with urllib.request.urlopen(req,timeout=12) as response:
-            data=json.loads(response.read(65536))
-        rate=num(data.get("rate"))
-        date=dt.date.fromisoformat(data["date"])
-        today=dt.date.today()
-        if (data.get("base")!="HKD" or data.get("quote")!="CNY" or
-            not valid(rate) or not .5<rate<1.5 or not 0<=(today-date).days<=7):
-            raise ValueError("Invalid or stale HKD/CNY reference rate")
-        source="Frankfurter 参考汇率 "+date.isoformat()
-        loader.sources.append({"接口":"Frankfurter v2 HKD/CNY","数据日期":date.isoformat(),
-                              "抓取时间":dt.datetime.now().isoformat(timespec="seconds"),
-                              "缓存":False})
-        print("FX:",source,rate,flush=True)
-        return rate,source
-    except Exception as e:
-        print(f"FX unavailable: {e}",flush=True)
-        loader.sources.append({"接口":"Frankfurter v2 HKD/CNY","状态":"失败","错误":str(e)[:240]})
-    return NAN,"缺失（可在网页设置中手动输入核实的汇率）"
-
-def calculate(row, args):
-    eps = row["eps"]
-    price = row["price_cny"]
-    payout = row["payout"]
-    debt = row["debt"]
-    ocf = row["ocf"]
-    historical_eps = row["historical_eps"]
-    reports = row["reports"]
-    tax = row["tax"]
-    missing = []
-    failed = []
-    for cond, name in [
-        (valid(price) and price > 0, "价格/汇率"),
-        (len(eps)==3 and all(valid(v) for v in eps), "三年预测EPS"),
-        (valid(payout), "三年历史派息率或人工派息假设"),
-        (valid(debt), "最新资产负债率"),
-        (len(ocf)==3 and all(valid(v) for v in ocf), "三年每股经营现金流"),
-        (len(historical_eps)==3 and all(valid(v) for v in historical_eps), "三年历史EPS"),
-        (valid(reports), "研报数"),
-    ]:
-        if not cond:
-            missing.append(name)
-    avg = statistics.mean(eps) if len(eps)==3 and all(valid(v) for v in eps) else NAN
-    pe = price/avg if valid(price) and price>0 and valid(avg) and avg>0 else NAN
-    dps = avg*payout if valid(avg) and avg>0 and valid(payout) else NAN
-    dy = dps/price*100 if valid(dps) and valid(price) and price>0 else NAN
-    net = dy*(1-tax) if valid(dy) else NAN
-    stress = dy*(1-args.haircut/100) if valid(dy) else NAN
-    stress_net = stress*(1-tax) if valid(stress) else NAN
-    stress_dps = dps*(1-args.haircut/100) if valid(dps) else NAN
-    # 财务筛选只基于税前股息率，税后另列以便A/H比较。
-    if not missing:
-        if any(v <= 0 for v in eps): failed.append("预测年度有非正盈利")
-        if any(v <= 0 for v in historical_eps): failed.append("历史年度有非正盈利")
-        if not valid(pe) or pe >= args.max_pe: failed.append("动态PE不达标")
-        if not valid(dy) or dy <= args.min_yield: failed.append("动态股息率不达标")
-        if debt >= args.max_debt or debt < 0: failed.append("资产负债率不达标")
-        if any(v <= 0 for v in ocf): failed.append("经营现金流并非连续三年为正")
-        if sum(historical_eps)>0 and sum(ocf)/sum(historical_eps)<args.min_cash_cover:
-            failed.append("经营现金流/净利润的每股近似比值偏低")
-        if reports < args.min_reports: failed.append("研报覆盖不足")
-        if eps[-1] < eps[0]*(1-args.max_eps_drop/100): failed.append("预测末年盈利下滑过大")
-        if stress < args.stress_yield: failed.append("悲观股息率不达标")
-    if row["finance"]: failed.append("金融行业另行分析")
-    if row["st"]: failed.append("ST或退市标记")
-    review = row.get("review", {})
-    verdict = str(review.get("industry_review", "")).strip().upper()
-    ownership = row["owner"]
-    # 没有经人工确认的控制人、竞争优势与行业前景，绝不标为已完成研究。
-    if missing:
-        status = "缺数据"
-    elif failed or verdict == "FAIL":
-        status = "不达标"
+            raw=http("https://hq.sinajs.cn/list="+",".join(map(symbol,missing)),referer="https://finance.sina.com.cn/").decode("gb18030",errors="replace")
+            for sym,body in re.findall(r'var hq_str_((?:sh|sz)\d{6})="([^"]*)"',raw):
+                c=sym[2:];f=body.split(",")
+                if c not in missing or len(f)<32:continue
+                p=n(f[3]);d=date(f[30])
+                if positive(p) and d and 0<=(TODAY-d).days<=10:
+                    a[c]={"price":p,"cap":None,"date":d.isoformat(),"time":f[31],"source":"新浪A股备用报价（无市值）"}
+        except Exception as e:print("Sina quote unavailable:",str(e)[:180],flush=True)
+    return a
+# Targeted F10 public-data requests; no whole-market quote pagination.
+def emrows(code,kind):
+    sec=code+"."+symbol(code)[:2].upper()
+    if kind=="div":
+        url="https://datacenter-web.eastmoney.com/api/data/v1/get"
+        params={"reportName":"RPT_SHAREBONUS_DET","columns":"ALL","filter":f'(SECURITY_CODE="{code}")',"pageSize":100,"pageNumber":1,"sortColumns":"REPORT_DATE","sortTypes":"-1","source":"WEB","client":"WEB"}
     else:
-        approved = verdict=="PASS" and str(review.get("ownership_verified","")).upper()=="YES" and str(review.get("quality_verified","")).upper()=="YES"
-        if ownership != "央企" and not args.include_local:
-            status = "扩展观察（非央企或待核实）"
-        elif not approved:
-            status = "财务初筛通过·待人工研判"
-        elif dy>5 and pe<10 and debt<40:
-            status = "重点研究（理想财务阈值）"
-        else:
-            status = "研究池（最低财务阈值）"
-    return {
-        "筛选状态": status, "失败原因": "；".join(failed), "缺失字段": "；".join(missing),
-        "三年预测平均EPS_CNY":avg, "动态PE":pe, "预测每股分红_CNY":dps,
-        "动态股息率_税前_pct":dy, "动态股息率_税后_pct":net,
-        "悲观股息率_税前_pct":stress, "悲观股息率_税后_pct":stress_net,
-        "5pct股息率参考价_CNY":dps/.05 if valid(dps) else NAN,
-        "6pct股息率参考价_CNY":dps/.06 if valid(dps) else NAN,
-        "8pct股息率参考价_CNY":dps/.08 if valid(dps) else NAN,
-        "悲观情景6pct参考价_CNY":stress_dps/.06 if valid(stress_dps) else NAN,
-    }
-
-def read_reviews(path):
-    if not path:
-        return {}
-    frame = pd.read_csv(path, dtype={"a_code":str}, keep_default_na=False)
-    return {codeval(r["a_code"]):r for r in frame.to_dict("records")}
-
-
-def mainland_code(value):
-    k=codeval(value)
-    return k if re.fullmatch(r"(?:60|68|00|30|43|83|87|88|92)\d{4}",k) else ""
-
-def hk_code(value):
-    k=codeval(value,5)
-    return k if re.fullmatch(r"\d{5}",k) and k!="00000" else ""
-
-def clean_name(value):
-    v=str(value or "").strip()
-    return "" if v.lower() in {"nan","none","-",""} else v
-
-def previous_data(path):
-    if path and path.is_file():
-        try:
-            data=json.loads(path.read_text(encoding="utf-8"))
-            if data.get("meta",{}).get("mode")=="live API fetch" and isinstance(data.get("rows"),list):
-                return data
-        except Exception as e:
-            print("PREVIOUS SNAPSHOT:",type(e).__name__,flush=True)
-    return {}
-
-def listed_universe(a, previous, today, sources):
-    # The exchange-derived list is independently fetched with a wall-clock bound.
-    # If unavailable, use current quote universe; never present it as a verified full exchange census.
-    quotes={k:clean_name(v.get("名称")) for k,v in a.items() if mainland_code(k)}
-    listing={}
-    method="当前新浪/腾讯可得A股行情"
-    date=today.isoformat()
-    try:
-        f=timed_detail("stock_info_a_code_name",35)
-        ck=col(f,"code","证券代码","A股代码")
-        nk=col(f,"name","证券简称","A股简称")
-        listing={mainland_code(r[ck]):clean_name(r[nk]) for r in f.to_dict("records") if mainland_code(r[ck])}
-        # Broad census sanity threshold, not a claim about the exact number listed.
-        if len(listing)<3000: raise ValueError("交易所代码名单覆盖异常")
-        method="AKShare 沪深京交易所代码名单 + 当前报价"
-        sources.append({"接口":"stock_info_a_code_name","记录数":len(listing),"数据日期":date})
-    except Exception as e:
-        listing={}
-        print("EXCHANGE LIST unavailable:",str(e)[:200],flush=True)
-        sources.append({"接口":"stock_info_a_code_name","状态":"失败","错误":str(e)[:180]})
-        # Reuse only a recently verified broad listing and keep the original reference date.
-        old=previous.get("meta",{}).get("market_scan",{})
-        d=parse_day(old.get("listing_date"))
-        if d is not None and 0<=(today-d).days<=14 and old.get("exchange_listing_count",0)>=3000:
-            listing={mainland_code(r.get("代码")):clean_name(r.get("名称"))
-                     for r in previous.get("rows",[]) if r.get("市场")=="A" and mainland_code(r.get("代码"))}
-            if len(listing)>=3000:
-                method="上次交易所名单（缓存）+ 当前报价"
-                date=d.isoformat()
-            else: listing={}
-    universe={**listing,**{k:v for k,v in quotes.items() if v}}
-    for code,_,name,*_ in SEED: universe.setdefault(code,name)
-    coverage={"requested":"all","universe_source":method,"listing_date":date if listing else "",
-              "exchange_listing_count":len(listing),"universe_a":len(universe),
-              "quoted_a":sum(k in a and valid(a[k].get("最新价")) and a[k]["最新价"]>0 for k in universe)}
-    coverage["quote_coverage_pct"]=round(100*coverage["quoted_a"]/max(1,len(universe)),2)
-    print("MARKET SCAN:",json.dumps(coverage,ensure_ascii=False),flush=True)
-    return universe,coverage
-
-def ah_pairs(a,h,universe,previous,today,sources):
-    # Only explicit A/H code pairs. Never join by company name.
-    seed={c:hk for c,hk,*_ in SEED if hk}
-    mapping={c:(hk,"原研究名单（股权待核实）") for c,hk in seed.items()}
-    old=previous.get("meta",{}).get("ah_mapping",{})
-    d=parse_day(old.get("checked_date"))
-    old_pairs=old.get("pairs",{})
-    mapped_dates={}
-    if isinstance(old_pairs,dict):
-        for c,v in old_pairs.items():
-            md=parse_day(v.get("mapped_date") or old.get("checked_date")) if isinstance(v,dict) else None
-            if md is not None and 0<=(today-md).days<=30 and mainland_code(c)==c and isinstance(v,dict) and hk_code(v.get("h")) and c in universe:
-                if c not in mapping:
-                    mapping[c]=(hk_code(v["h"]),"已发布明确代码配对缓存 "+md.isoformat())
-                    mapped_dates[c]=md.isoformat()
-    fresh=False
-    # Optional A/H code table only, at most weekly; no retry or use as the main price feed.
-    # If push2 refuses a request, skip it and keep the independent Tencent quotes.
-    if d is None or (today-d).days>=7 or (today-d).days<0:
-        try:
-            f=timed_detail("stock_zh_ah_spot_em",22)
-            ac=col(f,"A股代码","A股-代码","A股证券代码")
-            hc=col(f,"H股代码","H股-代码","H股证券代码")
-            pairs={}
-            duplicate=set()
-            for r in f.to_dict("records"):
-                c,k=mainland_code(r[ac]),hk_code(r[hc])
-                if not c or not k or c not in universe: continue
-                if c in pairs and pairs[c]!=k: duplicate.add(c)
-                pairs[c]=k
-            for c in duplicate: pairs.pop(c,None)
-            if len(pairs)<30: raise ValueError("A/H代码配对覆盖异常")
-            by_h={}
-            for c,k in pairs.items(): by_h.setdefault(k,[]).append(c)
-            for c,k in pairs.items():
-                if len(by_h[k])!=1 or (c in seed and seed[c]!=k): continue
-                if k in seed.values() and seed.get(c)!=k: continue
-                mapping[c]=(k,"东方财富明确A/H代码字段（权利待核实）")
-                mapped_dates[c]=today.isoformat()
-            fresh=True
-            sources.append({"接口":"stock_zh_ah_spot_em","用途":"可选代码配对，不使用其报价","记录数":len(pairs)})
-        except Exception as e:
-            print("OPTIONAL AH MAP unavailable:",str(e)[:200],flush=True)
-            sources.append({"接口":"stock_zh_ah_spot_em","状态":"失败","用途":"代码配对","错误":str(e)[:180]})
-    # Record even a failed optional check, so the mapping endpoint is not retried every day.
-    # Old mapping retains original data date, not the unsuccessful check time.
-    attempt=today.isoformat() if (d is None or (today-d).days>=7 or (today-d).days<0) else d.isoformat()
-    # Ensure no H code can be attached to two distinct A issuers.
-    rev={}
-    for c,(k,src) in mapping.items(): rev.setdefault(k,[]).append(c)
-    result={c:(k,src) for c,(k,src) in mapping.items() if len(rev[k])==1 and c in universe}
-    meta={"checked_date":attempt,"new_explicit_mapping":fresh,
-          "pairs":{c:{"h":k,"source":src,"mapped_date":mapped_dates.get(c,"")} for c,(k,src) in result.items()},
-          "paired_issuers":len(result),"paired_with_h_quote":sum(k in h for k,_ in result.values()),
-          "pure_hk_covered":False}
-    print("AH MAPPING:",len(result),"explicit pairs;",meta["paired_with_h_quote"],"H quotes",flush=True)
-    return result,meta
-
-
-
-def cagr(values):
-    if len(values)!=3 or not all(valid(x) and x>0 for x in values): return NAN
-    return ((values[-1]/values[0])**.5-1)*100
-
-def tencent_symbol(code):
-    if code.startswith(("60","68")): return "sh"+code
-    if code.startswith(("00","30")): return "sz"+code
-    if code.startswith(("43","83","87","88","92")): return "bj"+code
-    return ""
-
-def parse_cap_response(raw,a,today):
-    count=0
-    for sym,body in re.findall(r'v_((?:sh|sz|bj)\d{6})="([^"]*)"',raw):
-        f=body.split("~")
-        code=sym[2:]
-        if code not in a or len(f)<46 or f[2]!=code: continue
-        p,cap,flt=num(f[3]),num(f[45]),num(f[44])
-        d=parse_day(f[30][:8]) if len(f[30])>=8 else None
-        ref=num(a[code].get("最新价"))
-        # Reject invalid dates, implausible share counts and inconsistent quote fields.
-        if not (d and 0<=(today-d).days<=7 and valid(p) and p>0 and valid(ref) and ref>0
-                and abs(p/ref-1)<=.08 and valid(cap) and cap>0 and valid(flt) and 0<=flt<=cap*1.01
-                and 1e6<=cap*1e8/p<=1e12): continue
-        a[code].update(_cap_yi=cap*ref/p,_cap_source="腾讯A股总市值（亿人民币，按主行情价格同比例调整；A/H共用A股口径）",_cap_date=d.isoformat())
-        count+=1
-    return count
-
-def market_cap_enrich(a,today,sources,forecasts):
-    import requests
-    start=time.monotonic()
-    # Prioritize covered forecasts, then other issuers; no retries on provider refusal.
-    codes=sorted((c for c in a if tencent_symbol(c)),key=lambda c:(c not in forecasts,c))
-    n=0; errors=0; batches=0
-    with requests.Session() as session:
-        for i in range(0,len(codes),100):
-            if time.monotonic()-start>=85 or errors>=2: break
-            batch=codes[i:i+100]
-            try:
-                r=session.get("https://qt.gtimg.cn/q="+",".join(map(tencent_symbol,batch)),
-                              headers={"Referer":"https://gu.qq.com/","User-Agent":"Mozilla/5.0"},timeout=(3,5))
-                r.raise_for_status()
-                ok=parse_cap_response(r.content.decode("gb18030",errors="replace"),a,today)
-                batches+=1;n+=ok
-                if not ok: errors+=1
-                else: errors=0
-            except Exception as e:
-                errors+=1
-                print("CAP batch unavailable:",str(e)[:150],flush=True)
-            time.sleep(.35)
-    sources.append({"接口":"腾讯公开批量A股行情","用途":"市值补充；不覆盖主行情","成功证券":n,"尝试批次":batches})
-    print("CAP COVERAGE:",n,"/",len(codes),flush=True)
-
-# Public-domain EIA spot series via FRED; independent from stock scan.
-INDUSTRY_SERIES={
-    "DCOILBRENTEU":("布伦特原油","USD/bbl","EIA / FRED"),
-    "DCOILWTICO":("WTI原油","USD/bbl","EIA / FRED"),
-}
-def parse_series_csv(raw,code,today):
-    import csv,io
-    points={}
-    for r in csv.DictReader(io.StringIO(raw)):
-        date=parse_day(r.get("observation_date") or r.get("DATE"))
-        x=num(r.get(code))
-        if date and date<=today and date>=today-dt.timedelta(days=400) and valid(x):
-            points[date.isoformat()]=x
-    return [{"date":d,"value":v} for d,v in sorted(points.items())][-260:]
-
-def industry_data(today,previous,sources,demo=False):
-    if demo: return {}
-    import requests
-    old=previous.get("meta",{}).get("industry_series",{})
-    result={}
-    for code,(label,unit,source) in INDUSTRY_SERIES.items():
-        url="https://fred.stlouisfed.org/graph/fredgraph.csv"
-        link="https://fred.stlouisfed.org/series/"+code
-        try:
-            r=requests.get(url,params={"id":code,"cosd":(today-dt.timedelta(days=400)).isoformat()},timeout=(3,6))
-            r.raise_for_status()
-            if len(r.content)>2_000_000: raise ValueError("response too large")
-            points=parse_series_csv(r.text,code,today)
-            if len(points)<10: raise ValueError("insufficient dated observations")
-            result[code]={"label":label,"unit":unit,"source":source,"url":link,"points":points,"fetched":today.isoformat(),"cached":False}
-        except Exception as e:
-            if isinstance(old,dict) and isinstance(old.get(code),dict):
-                result[code]={**old[code],"cached":True}
-            else:
-                result[code]={"label":label,"unit":unit,"source":source,"url":link,"points":[],"cached":False}
-            result[code]["error"]="接口本次未更新"
-            print("INDUSTRY",code,"unavailable:",str(e)[:160],flush=True)
+        url="https://datacenter.eastmoney.com/securities/api/data/v1/get"
+        report="RPT_F10_FINANCE_MAINFINADATA" if kind=="reports" else "RPT_F10_FINANCE_GCASHFLOW"
+        params={"reportName":report,"columns":"ALL","filter":f'(SECUCODE="{sec}")',"pageSize":100,"pageNumber":1,"sortColumns":"REPORT_DATE","sortTypes":"-1","source":"HSF10","client":"PC"}
+    result=[]
+    for page in range(1,4):
+        params["pageNumber"]=page
+        j=json.loads(http(url,params,referer="https://data.eastmoney.com/",timeout=9))
+        r=j.get("result")
+        if not isinstance(r,dict) or not isinstance(r.get("data"),list):raise ValueError("财务响应结构异常")
+        for x in r["data"]:
+            if str(x.get("SECURITY_CODE") or str(x.get("SECUCODE","")).split(".")[0]).zfill(6)==code:result.append(x)
+        if page>=int(r.get("pages") or 1):break
+    else:
+        raise ValueError("结果页数超限，未使用截断数据")
+    if not result:raise ValueError("无可验证证券数据")
     return result
-
-
-def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends, debt, fx, fx_source, reviews, asof, bp, demo=False, universe_names=None, pair_map=None):
-    seed = {r[0]:r for r in SEED}
-    codes = list(seed) if args.universe=="seed" or demo else sorted(set(universe_names or {}) | {k for k in a if mainland_code(k)} | set(seed))
-    universe_names=universe_names or {}
-    pair_map=pair_map or {c:(hk,"原研究名单") for c,hk,*_ in SEED if hk}
-    out = []
-    for code in codes:
-        pair = seed.get(code, (code,"",str(a.get(code,{}).get("名称","")),"待分类","待核实"))
-        _, hk, name, sector, owner = pair
-        hk,pair_source=pair_map.get(code,(hk,"原研究名单" if hk else ""))
-        name=clean_name(a.get(code,{}).get("名称")) or clean_name(universe_names.get(code)) or name or code
-        info = reviews.get(code,{})
-        owner = str(info.get("owner","")).strip() or owner
-        sector = str(info.get("sector","")).strip() or sector
-        a_row = a.get(code,{})
-        if not name: name = str(a_row.get("名称",""))
-        forecast, reports = forecasts.get(code,([NAN]*3,NAN))
-        override_eps = [num(info.get(f"eps_{y}")) for y in years]
-        override_reports = all(valid(x) for x in override_eps)
-        if override_reports:
-            forecast = override_eps
-        hist, ocf, ratios, roes, margins, revenues, profits = [], [], [], [], [], [], []
-        notes = []
-        for y in historical_years:
-            r = annual.get(y,{}).get(code,{})
-            ep = val(r,"每股收益","基本每股收益")
-            roes.append(val(r,"净资产收益率","加权净资产收益率"))
-            margins.append(val(r,"销售毛利率","毛利率"))
-            revenues.append(val(r,"营业收入-营业收入","营业总收入-营业总收入","营业总收入","营业收入"))
-            profits.append(val(r,"净利润-净利润","归母净利润","归属于母公司股东的净利润"))
-            hist.append(ep)
-            ocf.append(val(r,"每股经营现金流量","每股经营现金流","每股经营现金流量净额"))
-            ds_map = dividends.get((y,"0630"))
-            de_map = dividends.get((y,"1231"))
-            if ds_map is None or de_map is None:
-                notes.append(f"{y}分红接口缺失")
-                ratios.append(NAN)
-                continue
-            ds = ds_map.get(code,[])
-            de = de_map.get(code,[])
-            entries = ds+de
-            # 缺失分红记录不等于零；不使用多项或送转期间的估值比率。
-            if (len(ds)>1 or len(de)>1 or any(x[2] for x in entries)):
-                notes.append(f"{y}分红多项/送转待核")
-                ratios.append(NAN)
-            elif (not entries or not valid(ep) or ep<=0 or any(not valid(x[0]) for x in entries)):
-                ratios.append(NAN)
-            else:
-                r = sum(x[0] for x in entries)/ep
-                if r<0 or r>1.2:
-                    notes.append(f"{y}派息率异常")
-                    ratios.append(NAN)
-                else:
-                    ratios.append(r)
-        p_manual = num(info.get("payout_pct"))
-        if valid(p_manual) and 0<=p_manual<=100:
-            payout = p_manual/100
-            payout_src = "人工假设"
-        elif len(ratios)==3 and all(valid(x) for x in ratios):
-            payout = min(statistics.median(ratios), args.payout_cap/100)
-            payout_src = "近三年派息率中位数（封顶）"
-        else:
-            payout = NAN
-            payout_src = "缺失·需核实分红"
-        debt_r = debt.get(code,{})
-        dr = val(debt_r,"资产负债率","ZCFZL")
-        if not valid(dr):
-            assets = val(debt_r,"资产-总资产","总资产")
-            liab = val(debt_r,"负债-总负债","总负债")
-            if valid(assets) and assets>0 and valid(liab):
-                dr = 100*liab/assets
-        latest=annual.get(historical_years[-1],{}).get(code,{})
-        a_ind=next((clean_name(latest.get(k)) for k in ("所处行业","所属行业","行业") if clean_name(latest.get(k))),"")
-        if sector=="待分类" and a_ind:
-            sector=a_ind
-        cap=val(a_row,"_cap_yi")
-        book=val(latest,"每股净资产")
-        roe3=statistics.mean(roes) if len(roes)==3 and all(valid(v) for v in roes) else NAN
-        rev_cagr=cagr(revenues)
-        eps_cagr=cagr(hist)
-        financial = any(s in (sector+" "+a_ind) for s in ["银行","保险","证券","信托","金融服务","多元金融"])
-        st = bool(re.search(r"(^\*?ST|退市)", name,re.I))
-        legs = [("A", code, val(a_row,"最新价"), 1., args.tax_a/100)]
-        if hk:
-            legs.append(("H", hk, val(h.get(hk,{}),"最新价"), fx,args.tax_h/100))
-        for market, k, px, rate, tax in legs:
-            price = px*rate if valid(px) and px>0 and valid(rate) and rate>0 else NAN
-            metrics = calculate(dict(eps=forecast,price_cny=price,payout=payout,debt=dr,ocf=ocf,historical_eps=hist,
-                                     reports=reports,tax=tax,finance=financial,st=st,owner=owner,review=info), args)
-            if sector=="待分类" or not clean_name(sector):
-                metrics["筛选状态"]="缺数据"
-                metrics["缺失字段"]="；".join(filter(None,[metrics["缺失字段"],"行业分类"]))
-            if market=="H" and str(info.get("ah_rights_verified","")).upper()!="YES":
-                notes_h = "A股一致预期与分红为同发行人估算；须核对H股普通股权利、EPS及股息币种"
-                if metrics["筛选状态"] in ["重点研究（理想财务阈值）","研究池（最低财务阈值）"]:
-                    metrics["筛选状态"] = "财务初筛通过·待人工研判"
-            else:
-                notes_h = ""
-            if metrics["筛选状态"]=="缺数据":
-                # 即使失败项有缺失，也保留异常原因供排查。
-                pass
-            quote_row=a_row if market=="A" else h.get(k,{})
-            quote_source=quote_row.get("_quote_source","虚构演示" if demo else "缺失")
-            quote_stamp=quote_row.get("_quote_stamp","")
-            quote_note=f"行情来源：{quote_source}"+(f"；原始行情日期/时间：{quote_stamp}" if quote_stamp else "")
-            d = {"数据模式":"虚构演示" if demo else "接口抓取",
-                 "生成时间":asof,"市场":market,"代码":k,"A股代码":code,"名称":name,
-                 "行业":sector,"所有权_待核实":owner,"原币": "CNY" if market=="A" else "HKD",
-                 "发现来源":"传统龙头白名单" if code in seed else "全市场自动发现","A/H配对来源":pair_source,
-                 "护城河类型":MOAT.get(code,{}).get("type","待核实"),"护城河依据_待核实":MOAT.get(code,{}).get("basis","待核实"),
-                 "最新价_原币":px,"行情来源":quote_source,"行情原始时间":quote_stamp,
-                 "A股口径总市值_亿元":cap,"市值来源":a_row.get("_cap_source",""),"市值日期":a_row.get("_cap_date",""),
-                 "三年平均ROE_pct":roe3,"最近年ROE_pct":roes[-1],
-                 "最近年毛利率_pct":margins[-1],"最近年净利润_亿元":profits[-1]/1e8 if valid(profits[-1]) else NAN,
-                 "营收两年CAGR_pct":rev_cagr,"EPS两年CAGR_pct":eps_cagr,
-                 "最近年每股净资产":book,"年报PB":price/book if valid(price) and valid(book) and book>0 else NAN,
-                 **{f"ROE_pct_{y}":v for y,v in zip(historical_years,roes)},
-                 **{f"毛利率_pct_{y}":v for y,v in zip(historical_years,margins)},
-                 **{f"营业收入_亿元_{y}":v/1e8 if valid(v) else NAN for y,v in zip(historical_years,revenues)},
-                 **{f"净利润_亿元_{y}":v/1e8 if valid(v) else NAN for y,v in zip(historical_years,profits)},
-                 "HKD兑CNY":rate if market=="H" else NAN,
-                 "汇率来源":fx_source if market=="H" else "",
-                 "折合人民币股价":price,"预测年份":"/".join(map(str,years)),
-                 **{f"EPS预测_{y}":v for y,v in zip(years,forecast)},
-                 "EPS来源":"人工覆盖" if override_reports else "东方财富一致预期",
-                 "研报数":reports,
-                 "历史年度":"/".join(map(str,historical_years)),
-                 **{f"历史EPS_{y}":v for y,v in zip(historical_years,hist)},
-                 **{f"每股经营现金流_{y}":v for y,v in zip(historical_years,ocf)},
-                 **{f"历史派息率_pct_{y}":v*100 for y,v in zip(historical_years,ratios)},
-                 "估计派息率_pct":payout*100 if valid(payout) else NAN,
-                 "派息率来源":payout_src,"资产负债率_pct":dr,"负债率报告期":bp,
-                 "现金流利润比_近似":sum(ocf)/sum(hist) if all(valid(v) for v in hist+ocf) and sum(hist)>0 else NAN,
-                 "假设股息税率_pct":tax*100,"人工行业审查":info.get("industry_review","未审核"),
-                 "人工备注":info.get("notes",""),"数据备注":"；".join([quote_note]+notes+([notes_h] if notes_h else []))}
-            d.update(metrics)
-            for y in [5,6,8]:
-                v=d[f"{y}pct股息率参考价_CNY"]
-                d[f"{y}pct股息率参考价_原币"]=v/rate if valid(v) and valid(rate) and rate>0 else NAN
-            out.append(d)
-    return pd.DataFrame(out)
-
-def demo_data(years,hist):
-    # 独立、明确虚构的测试数据；不应被解读为任何公司的实际指标。
-    seeds = SEED[:4]
-    a,h,forecasts,annual,dividends,debt = {},{},{},{},{},{}
-    for i,(c,hk,name,sector,owner) in enumerate(seeds):
-        a[c]={"名称":name,"最新价":[20,10,16,30][i],"_cap_yi":[500,80,300,120][i],"_cap_source":"虚构演示"}
-        if hk: h[hk]={"最新价":[17,9,15,26][i]}
-        forecasts[c]=([2,2.1,2.2] if i!=3 else [NAN,2,1], 12)
-        debt[c]={"资产负债率":[35,60,30,45][i]}
-        for y in hist:
-            annual.setdefault(y,{})[c]={"每股收益":2, "每股经营现金流量":2.4, "所处行业":"煤炭","净资产收益率":12,"销售毛利率":30,"营业收入-营业收入":2e10,"净利润-净利润":2e9,"每股净资产":10}
-            dividends.setdefault((y,"0630"),{})[c]=[(0.4,"",False)]
-            dividends.setdefault((y,"1231"),{})[c]=[(0.8,"",False)]
-    return a,h,forecasts,annual,dividends,debt
-
-def args_parser():
-    p=argparse.ArgumentParser(description="HIS动态价值选股池：A股初筛及指定A/H同发行人比较")
-    p.add_argument("--universe",choices=["seed","all"],default="seed",help="传统行业白名单（默认）；all仅供旧版兼容，不用于V5云端发布")
-    p.add_argument("--max-pe",type=float,default=15)
-    p.add_argument("--min-yield",type=float,default=4,help="税前百分数")
-    p.add_argument("--max-debt",type=float,default=50,help="百分数")
-    p.add_argument("--haircut",type=float,default=20,help="盈利压力折减百分数")
-    p.add_argument("--stress-yield",type=float,default=3,help="压力情景税前股息率下限")
-    p.add_argument("--min-reports",type=int,default=3)
-    p.add_argument("--min-cash-cover",type=float,default=0.8,help="三年每股经营现金流/每股收益之和的近似下限")
-    p.add_argument("--max-eps-drop",type=float,default=20,help="预测末年相对首年EPS允许最大降幅")
-    p.add_argument("--payout-cap",type=float,default=80,help="自动估算的派息率上限")
-    p.add_argument("--tax-a",type=float,default=0,help="A股假设税率，非自动税务判定")
-    p.add_argument("--tax-h",type=float,default=20,help="H股假设税率，按个人实际情况修改")
-    p.add_argument("--hkd-cny",type=float,default=None,help="每港元折合人民币，可手工覆盖")
-    p.add_argument("--include-local",action="store_true",help="允许非央企进入人工审核后的研究池")
-    p.add_argument("--cache-hours",type=float,default=0,help="默认每次重新抓取；可开启本地缓存")
-    p.add_argument("--refresh-financials",action="store_true",help="忽略财务缓存，强制更新")
-    p.add_argument("--previous",type=Path,help="Previous published snapshot; public data only")
-    p.add_argument("--review",type=Path,help="人工审核CSV，格式由程序输出")
-    p.add_argument("--out",type=Path,default=Path("his_output"))
-    p.add_argument("--demo",action="store_true",help="仅运行虚构数据测试，不联网")
-    return p
-
-
-# --- V2.0 research enrichment: recent institutional detail + implemented dividends.
-# Values are estimates until checked against the issuer's announcements.
-def parse_day(x):
-    try:
-        t=pd.to_datetime(x,errors="coerce")
-        return t.date() if pd.notna(t) else None
-    except Exception:
-        return None
-
-def institution_detail(frame, years, today):
-    org=col(frame,"机构名称","机构")
-    date=col(frame,"报告日期","日期")
-    fields=[]
-    for y in years:
-        matches=[c for c in frame.columns if re.search(rf"(?<!\d){y}(?!\d)",str(c))
-                 and ("每股收益" in str(c) or "盈利预测-收益" in str(c))]
-        if len(matches)!=1:
-            raise ValueError(f"{y} EPS 明细字段未确认")
-        fields.append(matches[0])
-    latest={}
-    for r in frame.to_dict("records"):
-        name=str(r.get(org,"")).strip()
-        d=parse_day(r.get(date))
-        if not name or name.lower() in {"nan","none","-"} or d is None or not 0<=(today-d).days<=180:
-            continue
-        values=[num(r.get(c)) for c in fields]
-        # Latest report per institution, even if incomplete: do not revive its older forecast.
-        if name not in latest or d>latest[name][0]:
-            latest[name]=(d,values)
-        elif d==latest[name][0] and values!=latest[name][1]:
-            # Conflicting reports on same date: exclude rather than choose arbitrarily.
-            latest[name]=(d,[NAN]*3)
-    records=[{"org":k,"date":d.isoformat(),"eps":vs}
-             for k,(d,vs) in latest.items() if len(vs)==3 and all(valid(v) for v in vs)]
-    records.sort(key=lambda r:(r["date"],r["org"]),reverse=True)
-    n=len(records)
-    if n<3:
-        return {"n":n,"records":records,"median":NAN,"low":NAN,"high":NAN,"spread":NAN,
-                "year_medians":[],"year_low":[],"year_high":[]}
-    # Compare each fiscal year across the SAME set of institutions; count loss forecasts too.
-    cols=list(zip(*(r["eps"] for r in records)))
-    med=[statistics.median(v) for v in cols]
-    lo=[min(v) for v in cols]
-    hi=[max(v) for v in cols]
-    avg=statistics.mean(med)
-    spread=(statistics.mean(hi)-statistics.mean(lo))/avg*100 if avg>0 else NAN
-    return {"n":n,"records":records,"median":avg,"low":statistics.mean(lo),
-            "high":statistics.mean(hi),"spread":spread,
-            "year_medians":med,"year_low":lo,"year_high":hi}
-
-def dividend_detail(frame,today):
-    cash=col(frame,"现金分红-现金分红比例","每10股派息","每10股派现金")
-    date=col(frame,"除权除息日")
-    state=col(frame,"方案进度")
-    send=col(frame,"送转股份-送转总比例")
-    period=col(frame,"报告期")
-    # Reported A-share cash distribution in RMB/10 shares, with implementation status.
-    try: start=today.replace(year=today.year-1)
-    except ValueError: start=today.replace(year=today.year-1,day=28)
-    records={}
-    ambiguous=False
-    for r in frame.to_dict("records"):
-        status=str(r.get(state,""))
-        if "实施" not in status or "取消" in status or "未实施" in status:
-            continue
-        d=parse_day(r.get(date))
-        if d is None:
-            # Recent fiscal period with missing ex-date: cannot certify the trailing window.
-            rp=parse_day(r.get(period))
-            if rp is None or rp>=start-dt.timedelta(days=365):
-                ambiguous=True
-            continue
-        if not start<d<=today:
-            continue
-        v=num(r.get(cash))
-        split=num(r.get(send))
-        # An in-window split/bonus issue changes per-share comparability.
-        if valid(split) and split>0:
-            ambiguous=True
-        if not valid(v) or v<0:
-            ambiguous=True
-            continue
-        if v==0: continue
+def parse_reports(rows,kind):
+    out={}
+    fields=({"profit":"PARENTNETPROFIT","eps":"EPSJB","roe":"ROEJQ","book":"BPS","revenue":"TOTALOPERATEREVE","deduct":"KCFJCXSYJLR","debt":"ZCFZL","ocfps":"MGJYXJJE","margin":"XSMLL","interest_cover":"INTSTCOVRATE"} if kind=="reports" else {"ocf":"NETCASH_OPERATE","capex":"CONSTRUCT_LONG_ASSET"})
+    for r in rows:
+        d=date(r.get("REPORT_DATE"));notice=date(r.get("NOTICE_DATE") or r.get("UPDATE_DATE"))
+        if not d or d>TODAY or d.year<FY-10 or (notice and notice>TODAY) or (d.month,d.day) not in ((3,31),(6,30),(9,30),(12,31)):continue
+        x={k:n(r.get(f)) for k,f in fields.items()}
+        if kind=="reports":
+            if x["profit"] is None or x["eps"] is None:continue
+            if x["debt"] is not None and not 0<=x["debt"]<=300:x["debt"]=None
+        elif x["ocf"] is None or (good(x["capex"]) and x["capex"]<0):continue
+        x["notice"]=notice.isoformat() if notice else None
         key=d.isoformat()
-        rec={"date":key,"dps":v/10,"period":str(r.get(period,""))[:10]}
-        if key in records and records[key]!=rec:
-            ambiguous=True
-        records[key]=rec
-    entries=sorted(records.values(),key=lambda r:r["date"])
-    # A successful response with no relevant cash record is not proof of zero payout.
-    total=sum(r["dps"] for r in entries) if entries and not ambiguous else NAN
-    return total,entries,("送转/重复/缺日期，待核验" if ambiguous else
-                         "东财A股已实施分红明细（除息日口径）" if entries else "无可确认的近12月派息")
-
-def _detail_worker(conn, name, kwargs):
-    try:
-        import akshare as ak
-        df=get_api(ak,[name])(**kwargs)
-        conn.send(("ok",df))
-    except Exception as exc:
-        conn.send(("error",str(exc)[:220]))
-    finally:
-        conn.close()
-
-def timed_detail(name, seconds, **kwargs):
-    # Optional provider requests must never hold up the known-working core scan.
-    import multiprocessing as mp
-    ctx=mp.get_context("fork" if "fork" in mp.get_all_start_methods() else "spawn")
-    recv,send=ctx.Pipe(duplex=False)
-    job=ctx.Process(target=_detail_worker,args=(send,name,kwargs),daemon=True)
-    job.start()
-    send.close()
-    try:
-        if not recv.poll(seconds):
-            raise TimeoutError(f"{name} optional request exceeded limit")
-        tag,value=recv.recv()
-        if tag!="ok": raise RuntimeError(value)
-        if not isinstance(value,pd.DataFrame) or value.empty:
-            raise ValueError("empty detail")
-        return value
-    finally:
-        recv.close()
-        if job.is_alive(): job.terminate()
-        job.join(timeout=1)
-        if job.is_alive(): job.kill(); job.join(timeout=1)
-
-def add_detail(df, years, today, sources, demo=False, previous=None, focus=False):
-    numeric=["机构完整样本数","机构中位EPS","机构最低EPS均值","机构最高EPS均值","机构分歧度_pct","A股TTM每股分红_CNY"]
-    strings=["机构明细_JSON","机构预测来源","TTM分红明细_JSON","TTM来源","机构明细更新日","TTM明细更新日"]
-    for c in numeric: df[c]=NAN
-    for c in strings: df[c]=""
-    if demo: return df
-    previous=previous or {}
-    prev_by_a={r.get("A股代码"):r for r in previous.get("rows",[]) if r.get("市场")=="A"}
-    forecast_cols=numeric[:5]+["机构明细_JSON","机构预测来源","机构明细更新日"]
-    div_cols=[numeric[-1],"TTM分红明细_JSON","TTM来源","TTM明细更新日"]
-    detail_date={}
-    same_years=previous.get("meta",{}).get("forecast_years")==years
-    for code,p in prev_by_a.items():
-        ages=[]
-        for kind,keys,dk,valid_period in [
-            ("forecast",forecast_cols,"机构明细更新日",same_years),
-            ("dividend",div_cols,"TTM明细更新日",True)
-        ]:
-            d=parse_day(p.get(dk))
-            age=(today-d).days if d else 999
-            if valid_period and 0<=age<=(14 if focus and kind=="forecast" else 7):
-                mask=df["A股代码"]==code
-                for key in keys:
-                    if key in numeric: df.loc[mask,key]=num(p.get(key))
-                    else: df.loc[mask,key]=str(p.get(key,"") or "")
-                ages.append(age)
-            else: ages.append(999)
-        detail_date[code]=max(ages)
-    ranked=df.sort_values("动态股息率_税前_pct",ascending=False,na_position="last")
-    acceptable=~ranked["筛选状态"].isin(["不达标","缺数据"])
-    # Keep the original watchlist as a lower-priority detail universe.
-    original={x[0] for x in SEED}
-    codes=list(dict.fromkeys(ranked.loc[acceptable | ranked["A股代码"].isin(original),"A股代码"]))
-    codes=[c for c in codes if (not focus and c in original) or detail_date.get(c,999)>=(2 if focus else 1)]
-    # Prefer full-market preliminary candidates, rotate older/missing detail first.
-    eligible=set(ranked.loc[acceptable,"A股代码"])
-    codes.sort(key=lambda c:(-detail_date.get(c,999),c not in eligible) if focus else (c not in eligible,-detail_date.get(c,999)))
-    end=time.monotonic()+(60 if focus else 180)
-    failures={"forecast":0,"dividend":0}
-    attempts=0
-    for code in codes[:(5 if focus else 18)]:
-        if time.monotonic()>=end: break
-        mask=df["A股代码"]==code
-        for kind in ["forecast","dividend"]:
-            remaining=end-time.monotonic()
-            if remaining<3 or failures[kind]>=3: continue
-            attempts+=1
-            try:
-                if kind=="forecast":
-                    if not df.loc[mask,"三年预测平均EPS_CNY"].notna().any(): continue
-                    name="stock_profit_forecast_ths"
-                    d=timed_detail(name,min(10,remaining),symbol=code,indicator="业绩预测详表-机构")
-                    q=institution_detail(d,years,today)
-                    for k,v in [("机构完整样本数",q["n"]),("机构中位EPS",q["median"]),("机构最低EPS均值",q["low"]),
-                                ("机构最高EPS均值",q["high"]),("机构分歧度_pct",q["spread"])]:
-                        df.loc[mask,k]=v
-                    df.loc[mask,"机构明细_JSON"]=json.dumps(q["records"],ensure_ascii=False,allow_nan=False)
-                    df.loc[mask,"机构明细更新日"]=today.isoformat()
-                    df.loc[mask,"机构预测来源"]="同花顺机构明细·近180日·每机构最新一份"
-                    print(f"DETAIL EPS {code}: {q['n']} complete institutions",flush=True)
-                else:
-                    name="stock_fhps_detail_em"
-                    d=timed_detail(name,min(10,remaining),symbol=code)
-                    total,entries,source=dividend_detail(d,today)
-                    df.loc[mask,"A股TTM每股分红_CNY"]=total
-                    df.loc[mask,"TTM分红明细_JSON"]=json.dumps(entries,ensure_ascii=False,allow_nan=False)
-                    df.loc[mask,"TTM来源"]=source
-                    df.loc[mask,"TTM明细更新日"]=today.isoformat()
-                    print(f"DETAIL DIV {code}: {len(entries)} implemented entries",flush=True)
-                failures[kind]=0
-                sources.append({"接口":name,"股票":code,"抓取时间":dt.datetime.now().isoformat(timespec="seconds")})
-            except Exception as e:
-                failures[kind]+=1
-                print(f"DETAIL {kind} {code} unavailable: {e}",flush=True)
-                sources.append({"接口":kind,"股票":code,"状态":"失败","错误":str(e)[:200]})
-            time.sleep(.25)
-    print("DETAIL COVERAGE:",int(df["机构中位EPS"].notna().sum()),"median securities;",
-          int(df["A股TTM每股分红_CNY"].notna().sum()),"TTM-equivalent securities; attempts",attempts,flush=True)
-    return df
-
-def conservative_values(avg,median,hist,payout,sector,cny,tax,haircut=20):
-    # All coefficients below are explicitly chosen stress scenarios, not forecasts or hard floors.
-    strong=bool(re.search(r"煤|油|气|航运|集运|油运|干散|有色|钢铁|水泥|化工",str(sector)))
-    stable=bool(re.search(r"通信|水电|核电|高速|港口|铁路",str(sector))) and not strong
-    cut,pcut,cap,deep=(40,20,2.0,45) if strong else ((15,10,1.6,25) if stable else (30,15,1.8,35))
-    cut=max(cut,haircut)
-    vals=[NAN]*6
-    if not(valid(avg) and avg>0 and len(hist)==3 and all(valid(v) for v in hist)
-           and valid(payout) and 0<=payout<=100 and valid(cny) and cny>0):
-        return vals
-    anchor=statistics.median(hist)
-    base=min(avg,median) if valid(median) else avg
-    # A loss case may imply zero sustainable dividend; never erase negative reports from samples.
-    ce=max(0,min(base*(1-cut/100),max(0,anchor*cap)))
-    cp=payout*(1-pcut/100)
-    severe=max(0,min(ce*(1-deep/100),min(hist))) if strong else max(0,ce*(1-deep/100))
-    dps=ce*cp/100
-    y=dps/cny*100
-    stress=severe*(cp*.75)/cny
-    return [ce,cp,cny/ce if ce>0 else NAN,y,y*(1-tax/100),stress]
-
-def append_scenarios(df, historical_years, args):
-    for i,row in df.iterrows():
-        vals=conservative_values(num(row["三年预测平均EPS_CNY"]),num(row["机构中位EPS"]),
-             [num(row.get(f"历史EPS_{y}")) for y in historical_years],num(row["估计派息率_pct"]),
-             row["行业"],num(row["折合人民币股价"]),num(row["假设股息税率_pct"]),args.haircut)
-        for k,v in zip(["保守EPS","保守派息率_pct","保守PE","保守股息率_pct",
-                        "保守税后股息率_pct","深度压力股息率_pct"],vals):
-            df.loc[i,k]=v
-        if str(row["筛选状态"]) in ["不达标","缺数据"]: continue
-        ce,cp,pe,y,net,stress=vals
-        reasons=[]
-        if not valid(pe) or pe>=args.max_pe: reasons.append("保守PE偏高")
-        if not valid(y) or y<=args.min_yield: reasons.append("保守股息率偏低")
-        if not valid(stress) or stress<args.stress_yield: reasons.append("深度压力股息率偏低")
-        if reasons:
-            df.loc[i,"筛选状态"]="估值复核（保守不足）"
-            df.loc[i,"失败原因"]="；".join(reasons)
-    return df
-
-
-def main():
-    parser=args_parser()
-    args=parser.parse_args()
-    for name in ["min_yield","max_debt","haircut","stress_yield","max_eps_drop","payout_cap","tax_a","tax_h"]:
-        if not 0<=getattr(args,name)<=100: parser.error(f"{name} 必须在0到100之间")
-    if args.max_pe<=0 or args.min_reports<0 or args.min_cash_cover<0 or args.cache_hours<0:
-        parser.error("参数超出范围")
-    if args.hkd_cny is not None and not 0.5<args.hkd_cny<1.5:
-        parser.error("请使用每港元折合人民币的正确汇率")
-    today=dt.date.today()
-    fy=last_full_year(today)
-    historical_years=list(range(fy-2,fy+1))
-    years=list(range(today.year,today.year+3))
-    bp=balance_period(today)
-    stamp=dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    reviews=read_reviews(args.review)
-    args.out.mkdir(parents=True,exist_ok=True)
-    sources=[]
-    previous=previous_data(args.previous)
-    market_scan={"requested":"moat" if args.universe=="seed" else "all","universe_source":"传统龙头研究白名单","exchange_listing_count":0,
-                 "whitelist_codes":[c for c,*_ in SEED],"whitelist_h_codes":[hk for _,hk,*_ in SEED if hk]}
-    financial_ages={}
-    ah_meta={"pure_hk_covered":False,"pairs":{}}
-    universe_names={}
-    pair_map=None
-    if args.demo:
-        a,h,forecasts,annual,dividends,debt=demo_data(years,historical_years)
-        fx,fx_source=.9,"虚构演示"
-    else:
-        import akshare as ak
-        ld=Loader(ak,args.out/"cache",args.cache_hours)
-        ld.focus=args.universe=="seed"
-        ld.force_financial=args.refresh_financials
-        a,h=load_quotes(ld,args.universe,today)
+        if key not in out or str(x["notice"] or "")>str(out[key]["notice"] or ""):out[key]=x
+    if not out:raise ValueError("核心财务字段未取得")
+    return out
+def parse_div(rows):
+    result={};pending=set();unresolved=set()
+    for r in rows:
+        fiscal=date(r.get("REPORT_DATE"));ex=date(r.get("EX_DIVIDEND_DATE"))
+        if not fiscal or fiscal.year<FY-10 or fiscal>TODAY:continue
+        status=str(r.get("ASSIGN_PROGRESS") or "")
+        desc=str(r.get("IMPL_PLAN_PROFILE") or r.get("PREPLAN_PROFILE") or "")
+        amt=n(r.get("PRETAX_BONUS_RMB"))
+        if "取消" in status or "终止" in status:continue
+        if any(t in desc for t in ("不派发现金","不进行利润分配","不分配","不派现")) and not positive(amt) and ("股东大会" in status or "实施" in status):
+            result[(fiscal.isoformat(),"no") ]={"year":fiscal.year,"period":fiscal.isoformat(),"ex":None,"dps":0,"shares":None,"special":False,"transfer":False,"zero":True}
+            continue
+        if "实施" not in status or "未实施" in status or not ex or ex>TODAY:
+            if positive(amt):pending.add(fiscal.year)
+            continue
+        if not good(amt) or amt<0:
+            unresolved.add(fiscal.year);continue
+        # PRETAX_BONUS_RMB is per ten shares. Validate against plan wording when available.
+        match=re.search(r"(?:每)?10\s*股?派(?:发现金(?:红利|股利)?)?\s*([\d.]+)",desc)
+        if match and abs(float(match.group(1))-amt)>max(.001,abs(amt)*.002):
+            unresolved.add(fiscal.year);continue
+        sh=n(r.get("TOTAL_SHARES"))
+        if not (positive(sh) and 1e6<=sh<=1e12):sh=None
+        transfer=any(positive(n(r.get(k))) for k in ("BONUS_RATIO","TRANSFER_RATIO","BONUS_IT_RATIO"))
+        special=any(t in desc for t in ("特别","特殊","一次性"))
+        item={"year":fiscal.year,"period":fiscal.isoformat(),"ex":ex.isoformat(),"dps":amt/10,"shares":sh,"special":special,"transfer":transfer,"zero":False}
+        key=(fiscal.isoformat(),ex.isoformat())
+        if key in result and result[key]!=item:unresolved.add(fiscal.year)
+        result[key]=item
+    if not result and not pending and not unresolved:raise ValueError("未取得可验证分红状态")
+    return {"items":list(result.values()),"pending":sorted(pending),"unresolved":sorted(unresolved)}
+def merge_reports(old,new):
+    # Keep previous valid historical fields if a temporary provider response omits them.
+    for d,v in new.items():
+        if d not in old:old[d]=v
+        else:
+            old[d]={**old[d],**{k:x for k,x in v.items() if x is not None}}
+    return old
+def refresh_finance(state):
+    fund=state.setdefault("fund",{})
+    jobs=[]
+    for c in CODES:
+        for kind in ("reports","cash","div"):
+            jobs.append((c,kind))
+    jobs.sort(key=lambda j: str(fund.get(j[0],{}).get(j[1]+"_date") or ""))
+    # Small batches; stop attempting a provider after repeated failures, retain prior snapshot.
+    failed=0;deadline=time.monotonic()+420
+    def get(j):
+        c,k=j
         try:
-            f=ld.fetch("stock_profit_forecast_em")
-            forecasts,found=forecast_map(f,years)
-        except Exception as e:
-            print(f"盈利预测缺数据: {e}",flush=True)
-            forecasts,found={},{}
-        print("预测字段:",found,flush=True)
-        if len(found)!=3:
-            print("缺少完整未来三年预测：相关股票会标为缺数据，不用静态PE填补。")
-        def optional(label, fn, fallback=None):
+            rows=emrows(c,k)
+            return c,k,parse_div(rows) if k=="div" else parse_reports(rows,k),None
+        except Exception as e:return c,k,None,str(e)[:170]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for i in range(0,len(jobs),3):
+            if time.monotonic()>=deadline or failed>=9:break
+            for c,k,v,err in pool.map(get,jobs[i:i+3]):
+                if err:
+                    failed+=1;print("FIN",c,k,err,flush=True);continue
+                failed=0;f=fund.setdefault(c,{})
+                if k=="div":
+                    prev_div=f.get("div",{});prev_items=prev_div.get("items",[])
+                    if prev_items and v.get("items"):
+                        earliest=min(x["year"] for x in v["items"])
+                        v["items"]=[x for x in prev_items if x["year"]<earliest]+v["items"]
+                        for fld in ("pending","unresolved"):
+                            v[fld]=sorted(set(v.get(fld,[])+[y for y in prev_div.get(fld,[]) if y<earliest]))
+                    f[k]=v
+                else:f[k]=merge_reports(f.get(k,{}),v)
+                f[k+"_date"]=TODAY.isoformat()
+            time.sleep(.45)
+    print("FIN coverage",sum(bool(fund.get(c,{}).get("reports")) for c in CODES),"/31",flush=True)
+def weekly_history_child(statepath,output):
+    import baostock as bs
+    old=load(statepath,{}).get("history",{})
+    result={}
+    login=bs.login()
+    if str(login.error_code)!="0":raise RuntimeError("BaoStock 登录失败")
+    try:
+        for c in CODES:
+            prior=old.get(c,{}).get("points",[])
+            start=(TODAY-dt.timedelta(days=365*5+30)).isoformat()
+            if prior and age(prior[-1][0])<60:start=(date(prior[-1][0])-dt.timedelta(days=7)).isoformat()
             try:
-                return fn()
-            except Exception as e:
-                print(f"{label} 缺数据: {e}", flush=True)
-                return fallback if fallback is not None else {}
-        annual={}; dividends={}
-        for y in historical_years:
-            annual[y]=optional(f"{y}年报", lambda: records(ld.fetch("stock_yjbb_em",date=f"{y}1231")))
-            for suffix in ["0630","1231"]:
-                try:
-                    dividends[(y,suffix)]=dividend_map(ld.fetch("stock_fhps_em",date=f"{y}{suffix}"))
-                except Exception as e:
-                    print(f"{y}{suffix}分红接口缺失: {e}",flush=True)
-                    dividends[(y,suffix)]=None
-        debt=optional("资产负债表", lambda: records(ld.fetch("stock_zcfz_em",date=bp)))
-        fx,fx_source=load_fx(ld,args.hkd_cny)
-        sources=ld.sources
-        financial_ages=ld.financial_ages
-        if args.universe=="all":market_cap_enrich(a,today,sources,forecasts)
-        if args.universe=="all":
-            universe_names,market_scan=listed_universe(a,previous,today,sources)
-            pair_map,ah_meta=ah_pairs(a,h,universe_names,previous,today,sources)
-    if not universe_names:
-        market_scan.update(universe_a=len(SEED),quoted_a=sum(c in a for c,*_ in SEED))
-        market_scan["quote_coverage_pct"]=round(market_scan["quoted_a"]*100/max(1,len(SEED)),2)
-        market_scan["universe_h"]=sum(bool(hk) for _,hk,*_ in SEED)
-        market_scan["quoted_h"]=sum(hk in h for _,hk,*_ in SEED if hk)
-    sector_series=industry_data(today,previous,sources,demo=args.demo)
-    df=build_rows(args,years,historical_years,a,h,forecasts,annual,dividends,debt,fx,fx_source,reviews,stamp,bp,args.demo,
-                  universe_names=universe_names,pair_map=pair_map)
-    if args.demo:
-        df=df[df["A股代码"].isin(a)].copy()
-        df["名称"] = df["A股代码"].map({c:f"虚构测试公司{i+1}" for i,c in enumerate(a)})
-    df=add_detail(df,years,today,sources,demo=args.demo,previous=previous,focus=args.universe=="seed")
-    df=append_scenarios(df,historical_years,args)
-    df["自动池层级"]=df["筛选状态"].map({
-        "重点研究（理想财务阈值）":"候选池","研究池（最低财务阈值）":"候选池",
-        "财务初筛通过·待人工研判":"候选池","扩展观察（非央企或待核实）":"候选池",
-        "估值复核（保守不足）":"估值复核","不达标":"不达标","缺数据":"缺数据"}).fillna("缺数据")
-    ar=df[df["市场"]=="A"]
-    market_scan["complete_a"]=int((ar["自动池层级"]!="缺数据").sum())
-    market_scan["candidate_a"]=int((ar["自动池层级"]=="候选池").sum())
-    market_scan["candidate_all"]=int((df["自动池层级"]=="候选池").sum())
-    market_scan["review_all"]=int((df["自动池层级"]=="估值复核").sum())
-    market_scan["median_coverage"]=int(df["机构中位EPS"].notna().sum())
-    market_scan["ttm_coverage"]=int(df["A股TTM每股分红_CNY"].notna().sum())
-    market_scan["cap_coverage_a"]=int(ar["A股口径总市值_亿元"].notna().sum())
-    market_scan["roe_coverage_a"]=int(ar["三年平均ROE_pct"].notna().sum())
-    print("SCAN SUMMARY:",json.dumps(market_scan,ensure_ascii=False),flush=True)
-    order={"重点研究（理想财务阈值）":0,"研究池（最低财务阈值）":1,
-           "财务初筛通过·待人工研判":2,"扩展观察（非央企或待核实）":3,"估值复核（保守不足）":4,"不达标":5,"缺数据":6}
-    df["_sort"]=df["筛选状态"].map(order)
-    df=df.sort_values(["_sort","保守税后股息率_pct"],ascending=[True,False],na_position="last").drop(columns="_sort")
-    prefix="DEMO_" if args.demo else ""
-    df.to_csv(args.out/f"{prefix}全部结果.csv",index=False,encoding="utf-8-sig",float_format="%.4f")
-    shortlist=df[df["筛选状态"].isin(list(order)[:5])]
-    shortlist.to_csv(args.out/f"{prefix}初筛观察池.csv",index=False,encoding="utf-8-sig",float_format="%.4f")
-    template=pd.DataFrame([{"a_code":c,"name":name,"owner":owner,"sector":sector,"ownership_verified":"",
-                            "industry_review":"","quality_verified":"","ah_rights_verified":"",
-                            "payout_pct":"",**{f"eps_{y}":"" for y in years},"notes":""}
-                           for c,hk,name,sector,owner in SEED])
-    if args.universe=="all":
-        existing=set(template["a_code"])
-        extra=shortlist[~shortlist["A股代码"].isin(existing)].drop_duplicates("A股代码")
-        template=pd.concat([template,pd.DataFrame([{"a_code":r["A股代码"],"name":r["名称"],
-                                                    "owner":r["所有权_待核实"],"sector":r["行业"],
-                                                    "ownership_verified":"","industry_review":"","quality_verified":"",
-                                                    "ah_rights_verified":"","payout_pct":"",
-                                                    **{f"eps_{y}":"" for y in years},"notes":""}
-                                                   for r in extra.to_dict("records")])],ignore_index=True)
-    review_file=args.out/f"{prefix}人工审核模板.csv"
-    if not review_file.exists():
-        template.to_csv(review_file,index=False,encoding="utf-8-sig")
-    meta={"mode":"synthetic demo" if args.demo else "live API fetch","generated":stamp,
-          "engine_version":"5.0","financial_refresh":list(financial_ages.values()),"industry_series":sector_series,"market_scan":market_scan,"ah_mapping":ah_meta,"quote_coverage":{"A":len(a),"H":len(h)},
-          "scenario_model":"2.0: sector haircut + historical EPS cap + payout haircut + deep stress; not a profit floor",
-          "forecast_years":years,"historical_years":historical_years,"balance_period":bp,
-          "fx_source":fx_source,"fx_hkd_cny":fx if valid(fx) else None,
-          "params":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},"sources":sources,
-          "limitations":["V5默认仅扫描传统龙头白名单，不自动发现名单外公司；初始行业与护城河标签为研究假设，非已经验证的定价权。",
-                         "每次更新白名单报价；盈利预测缓存72小时，负债率168小时，年报及历史分红336小时。缓存时间不代表财报发布日期。冷启动仍需批量下载财务表。",
-                         "新增市值与三年ROE等筛选由浏览器本地设置；公开默认历史仍采用原V3财务规则。",
-                         "A/H市值采用同发行人A股总市值口径，非两地市值相加；字段缺失不估造。年报PB基于最近完整年度每股净资产，并非实时PB。",
-                         "行业雷达首版自动油价与上市公司年度财务趋势，不把价格走势当作行业全面景气结论。",
-                         "年报EPS与经营现金流采用每股口径，股本变化可影响比值。",
-                         "分红估算使用财年中报与年报实施方案，季度/特别分红、送转或重复记录须人工复核。",
-                         "一致预期不是保守盈利底线，近三年派息率不等于未来承诺。",
-                         "可选机构明细仅用近180天且三个预测年度完整的每机构最新报告，至少3家计算中位数；缺失时不伪造。",
-                         "TTM是A股近12月已实施除息记录，H股仅为人民币等值估算，送转或明细不确定则留空。",
-                         "保守与深压模型的行业折减和历史上限为研究假设，不是经验证的盈利下限。",
-                         "自动派息率仍使用历史每股口径近似，并非已经核实的现金分红总额/归母净利润。",
-                         "H股覆盖明确A/H代码配对，原名单及可选配对接口；不覆盖无A股对应的纯港股，须核实同股权利及币种。",
-                         "行业景气、竞争优势、控制人和趋势未由自动财务指标替代。",
-                         "新浪/腾讯行情可能延时；备用日线使用不复权收盘价，不是实时价。",
-                         "港币汇率为独立参考汇率，可能与证券报价时点不同。",
-                         "全市场报价失败时仅对预设A股做有限备用日线查询；名单或报价缺口显式标记，不代表退市。",
-                         "上游接口可能限流、改字段或返回滞后数据；不保证行情实时性。"]}
-    (args.out/f"{prefix}数据来源和参数.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
-    if args.demo: print("\n注意：以下全部为虚构测试数据，不是任何真实证券的行情或估值。")
-    print("\n筛选状态统计：")
-    print(df["筛选状态"].value_counts().to_string())
-    print("\n观察池预览：")
-    show=["市场","代码","名称","筛选状态","动态PE","动态股息率_税前_pct","保守税后股息率_pct","深度压力股息率_pct"]
-    print(shortlist[show].head(30).round(2).to_string(index=False))
-    print("\n输出目录:",args.out.resolve())
-    if args.demo:
-        assert "不达标" in set(df["筛选状态"])
-        assert "缺数据" in set(df["筛选状态"])
-        sample=df[(df["A股代码"]=="601088")&(df["市场"]=="A")].iloc[0]
-        assert math.isclose(sample["动态PE"],20/2.1)
-        assert math.isclose(sample["动态股息率_税前_pct"],6.3)
-        assert math.isclose(sample["悲观股息率_税前_pct"],5.04)
-        print("离线演算与筛选逻辑自测通过。所有演示数据均为虚构。")
-if __name__=="__main__":
-    main()
+                q=bs.query_history_k_data_plus(symbol(c)[:2]+"."+c,"date,code,close,peTTM,pbMRQ,tradestatus",start_date=start,end_date=TODAY.isoformat(),frequency="d",adjustflag="3")
+                if q.error_code!="0":raise ValueError(q.error_msg)
+                bydate={x[0]:x for x in prior}
+                new=0
+                while q.next():
+                    d,code,p,pe,pb,tr=q.get_row_data()
+                    if code!=symbol(c)[:2]+"."+c or tr!="1" or not date(d) or date(d)>TODAY or not positive(n(p)):continue
+                    bydate[d]=[d,n(pe),n(pb),n(p)]
+                    new+=1
+                if q.error_code!="0" or not new:continue
+                byweek={}
+                for d,x in sorted(bydate.items()):
+                    if age(d)>365*5+15 or age(d)<0:continue
+                    y,w,_=date(d).isocalendar();byweek[(y,w)]=x
+                result[c]={"points":list(byweek.values()),"fetched":TODAY.isoformat(),"source":"BaoStock peTTM / pbMRQ，不复权交易日周末样本"}
+                save(output,result)
+            except Exception as e:print("HISTORY",c,str(e)[:140],flush=True)
+    finally:bs.logout()
+def forecast_child(output):
+    import akshare as ak
+    df=ak.stock_profit_forecast_em()
+    years=list(range(TODAY.year,TODAY.year+3))
+    cols={}
+    for y in years:
+        matches=[c for c in df.columns if re.search(rf"(?<!\d){y}(?!\d)",str(c)) and ("预测每股收益" in str(c) or ("每股收益" in str(c) and "预测" in str(c)) or "预测EPS" in str(c).upper())]
+        if len(matches)==1:cols[y]=matches[0]
+    key=next((x for x in ("代码","股票代码") if x in df.columns),None)
+    if key is None or len(cols)!=3:raise ValueError("一致预期字段不完整")
+    # '研报数' is not number of independent institutions.
+    result={}
+    for r in df.to_dict("records"):
+        c=re.sub(r"\.0$","",str(r.get(key,""))).zfill(6)
+        vals=[n(r.get(cols[y])) for y in years]
+        if c in CODES and all(good(x) for x in vals):
+            result[c]={"years":years,"eps":vals,"reports":n(r.get("研报数")),"date":TODAY.isoformat()}
+    save(output,result)
+def run_child(args,limit):
+    try:
+        subprocess.run([sys.executable,__file__,*args],timeout=limit,check=True)
+    except Exception as e:print("Optional data job stopped:",str(e)[:180],flush=True)
+def industry_refresh(state):
+    result=state.setdefault("industry",{})
+    for code,label in (("DCOILBRENTEU","布伦特原油"),("DCOILWTICO","WTI原油")):
+        try:
+            data=http("https://fred.stlouisfed.org/graph/fredgraph.csv",{"id":code,"cosd":(TODAY-dt.timedelta(days=400)).isoformat()},timeout=8).decode()
+            points=[]
+            for r in csv.DictReader(io.StringIO(data)):
+                d=r.get("observation_date") or r.get("DATE");v=n(r.get(code))
+                if date(d) and 0<=age(d)<=400 and good(v):points.append([d,v])
+            points.sort()
+            if len(points)<20:raise ValueError("历史不足")
+            last=points[-1];ref=next((p for p in reversed(points) if (date(last[0])-date(p[0])).days>=90),None)
+            result[code]={"name":label,"date":last[0],"value":last[1],"unit":"美元/桶","change90":(last[1]/ref[1]-1)*100 if ref and positive(ref[1]) else None,"points":points[-100:],"url":"https://fred.stlouisfed.org/series/"+code,"fetched":TODAY.isoformat()}
+        except Exception as e:print("FRED",code,str(e)[:120],flush=True)
+
+
+def plain(html):
+    import html as H
+    return re.sub(r"\s+","",H.unescape(re.sub(r"<[^>]+>","",html))).replace("\xa0","")
+def nbs_links(html):
+    from urllib.parse import urljoin,urlparse
+    import html as H
+    result={}
+    for m in re.finditer(r'<a\b([^>]*)>(.*?)</a>',html,re.I|re.S):
+        attrs=m[1];hh=re.search(r'href\s*=\s*["\']([^"\']+)["\']',attrs,re.I)
+        if not hh:continue
+        title=plain(m[2]+" "+attrs)
+        for key,needle in (("energy","能源生产情况"),("materials","流通领域重要生产资料市场价格变动情况")):
+            if key in result or needle not in title:continue
+            url=urljoin("https://www.stats.gov.cn/sj/zxfb/",H.unescape(hh[1]))
+            if urlparse(url).netloc=="www.stats.gov.cn" and re.search(r"/\d{6}/t\d{8}_\d+\.html$",url):
+                result[key]=url
+    return result
+def parse_nbs_energy(html,url):
+    t=plain(html);m=re.search(r"(\d{4})年(\d{1,2})(?:[—－-](\d{1,2}))?月份能源生产情况",t)
+    if not m:raise ValueError("能源标题未匹配")
+    period=m[1]+"年"+m[2]+("—"+m[3] if m[3] else "")+"月"
+    release=re.search(r"/t(\d{4})(\d{2})(\d{2})_",url)
+    if not release:raise ValueError("发布日期缺失")
+    d="-".join(release.groups())
+    if not 0<=age(d)<=100:raise ValueError("能源发布过旧")
+    metrics=[]
+    for label in ("原煤产量","原油产量","天然气产量","发电量"):
+        # First exact quantity +同比 pair corresponds to report-period value, not annual accumulation.
+        z=re.search(label+r"([\d.]+)(亿吨|万吨|亿立方米|亿千瓦时)[，,]同比(?:增长|上涨|下降|降低)([\d.]+)%",t)
+        if z:
+            seg=z[0];v=n(z[1]);y=n(z[3])
+            if good(v) and good(y):metrics.append({"name":label,"value":v,"unit":z[2],"change":-y if "下降" in seg or "降低" in seg else y,"change_label":"同比"})
+    if len(metrics)<2:raise ValueError("能源数量字段不完整")
+    return {"title":"规模以上工业能源生产","period":period,"date":d,"url":url,"metrics":metrics,"fetched":TODAY.isoformat()}
+def parse_nbs_materials(html,url):
+    t=plain(html);m=re.search(r"(\d{4}年\d{1,2}月[上中下]旬)流通领域重要生产资料市场价格变动情况",t)
+    if not m:raise ValueError("价格标题未匹配")
+    release=re.search(r"/t(\d{4})(\d{2})(\d{2})_",url)
+    if not release:raise ValueError("发布日期缺失")
+    d="-".join(release.groups())
+    if not 0<=age(d)<=90:raise ValueError("价格发布过旧")
+    metrics=[]
+    for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>",html,re.I|re.S):
+        cells=[plain(x) for x in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>",row,re.I|re.S)]
+        if len(cells)!=5 or cells[1]!="吨":continue
+        name=cells[0]
+        if not any(x in name for x in ("山西优混","焦煤","电解铜","铝锭","液化天然气","柴油")):continue
+        v,chg,pc=map(n,cells[2:5])
+        if not positive(v) or not good(chg) or not good(pc):continue
+        if positive(v-chg) and abs(chg/(v-chg)*100-pc)>.25:continue
+        metrics.append({"name":name,"value":v,"unit":"元/吨","change":pc,"change_label":"较上期"})
+    unique={x["name"]:x for x in metrics}
+    if len(unique)<3:raise ValueError("重要生产资料价格表未完整解析")
+    return {"title":"流通领域生产资料价格","period":m[1],"date":d,"url":url,"metrics":list(unique.values()),"fetched":TODAY.isoformat()}
+def nbs_refresh(state):
+    try:
+        links=nbs_links(http("https://www.stats.gov.cn/sj/zxfb/",timeout=8).decode("utf-8",errors="replace"))
+    except Exception as e:
+        print("NBS index unavailable:",str(e)[:120],flush=True);return
+    store=state.setdefault("nbs",{})
+    for k,parse in (("energy",parse_nbs_energy),("materials",parse_nbs_materials)):
+        if k not in links or store.get(k,{}).get("url")==links[k]:continue
+        try:store[k]=parse(http(links[k],timeout=8).decode("utf-8",errors="replace"),links[k])
+        except Exception as e:print("NBS",k,str(e)[:130],flush=True)
+
+def period(y):return f"{y}-12-31"
+def annual_div(f,y,annual):
+    d=f.get("div",{})
+    if y in d.get("pending",[]) or y in d.get("unresolved",[]):return {"dps":None,"ordinary":None,"total":None,"special":False,"transfer":False,"why":"方案待实施或记录不明确"}
+    items=[x for x in d.get("items",[]) if x["year"]==y]
+    if not items:return {"dps":None,"ordinary":None,"total":None,"special":False,"transfer":False,"why":"未取得该财年分红记录"}
+    # A completed annual distribution/explicit non-distribution is required, not just interim payments.
+    if not any(x["period"]==period(y) for x in items):
+        return {"dps":None,"ordinary":None,"total":None,"special":False,"transfer":False,"why":"仅有期中或特殊分红，年度方案尚未确认"}
+    if any(x["transfer"] for x in items):transfer=True
+    else:transfer=False
+    ordinary=sum(x["dps"] for x in items if not x["special"]);total=sum(x["dps"] for x in items)
+    a=annual or {};shares=ratio(a.get("profit"),a.get("eps"))
+    # Plan share counts are estimated cash-distribution bases, not exact amounts paid.
+    def cash(x):
+        if x["dps"]==0:return 0
+        sh=x["shares"]
+        return x["dps"]*sh if positive(sh) and positive(shares) and .75<=sh/shares<=1.25 else None
+    cashes=[cash(x) for x in items]
+    return {"dps":total,"ordinary":ordinary,"total":sum(cashes) if all(good(x) for x in cashes) else None,"special":any(x["special"] for x in items),"transfer":transfer,"why":"已实施财年记录；总额为方案股本估算"}
+def ttm(reports,field):
+    if not reports:return None,None,None
+    latest=max(reports);d=date(latest);v=reports[latest].get(field)
+    if d.month==12:
+        return v,reports.get(period(d.year-1),{}).get(field),latest
+    def roll(y):
+        a=reports.get(period(y-1),{}).get(field)
+        b=reports.get(f"{y}-{latest[5:]}",{}).get(field)
+        c=reports.get(f"{y-1}-{latest[5:]}",{}).get(field)
+        return a+b-c if all(good(x) for x in (a,b,c)) else None
+    return roll(d.year),roll(d.year-1),latest
+def test_low(v,g,y):
+    return "gray" if not good(v) else "green" if v>=g else "yellow" if v>=y else "red"
+def test_high(v,g,y):
+    return "gray" if not good(v) else "green" if v<=g else "yellow" if v<=y else "red"
+def lamp(title, checks, notes=None):
+    # Known adverse signals are not suppressed by missing data; green requires all core checks.
+    levels=[x["level"] for x in checks]
+    level="red" if "red" in levels else "gray" if "gray" in levels else "yellow" if "yellow" in levels else "green"
+    return {"title":title,"level":level,"checks":checks,"notes":notes or []}
+def check(name,v,level,rule):
+    return {"name":name,"value":v,"level":level,"rule":rule}
+def pct_change(a,b):return (a/b-1)*100 if good(a) and positive(b) else None
+def valuation_rank(hist,metric,profit):
+    pts=hist.get("points",[])
+    col=1 if metric=="PE" else 2
+    dated=[x for x in pts if len(x)>=4 and date(x[0]) and 0<=age(x[0])<=365*5+15 and good(x[col])]
+    if not dated:return {"metric":metric,"rank":None,"date":None,"count":0,"value":None,"level":"red" if good(profit) and profit<0 else "gray"}
+    last=dated[-1]
+    # compare positive observations only; negative PE is not a cheap stock.
+    eligible=[x[col] for x in dated[:-1] if x[col]>0]
+    span=(date(last[0])-date(dated[0][0])).days
+    value=last[col];rank=None
+    if age(last[0])<=21 and span>=365*4.5 and len(eligible)>=200 and value>0:
+        rank=100*(sum(x<value for x in eligible)+.5*sum(x==value for x in eligible))/len(eligible)
+    level="red" if (good(profit) and profit<0) or (metric=="PE" and value<=0 and age(last[0])<=21) else test_high(rank,40,75)
+    return {"metric":metric,"rank":rank,"date":last[0],"count":len(eligible),"value":value,"span_days":span,"level":level}
+def scenario_return(roe,pay,k,pb,book,limited):
+    if not (good(roe) and good(pay) and positive(pb) and positive(book)):return None
+    # cash payout only. No future rerating, no buyback double counting.
+    growth=roe*(1-pay)*k
+    if roe<0:growth=roe # negative profitability is not sustainable; no positive dividend
+    dy=max(roe,0)*pay/pb
+    result={"roe":roe,"payout":pay*100,"k":k*100,"growth":growth,"distribution":dy,"total":growth+dy,"prices":{}}
+    for target in (8,10,12,15):
+        result["prices"][str(target)]=book*max(roe,0)*pay/(target-growth) if not limited and target>growth and roe>0 and pay>0 else None
+    return result
+def evaluate(u,state,new_quotes):
+    c=u["code"];f=state.get("fund",{}).get(c,{});reports=f.get("reports",{});cash=f.get("cash",{})
+    q=state.get("quotes",{}).get(c,{});quote_date=q.get("date");fresh=bool(q and 0<=age(quote_date)<=7 and c in new_quotes)
+    p=q.get("price") if 0<=age(quote_date)<=10 else None;cap=q.get("cap") if positive(p) else None
+    shares=cap*1e8/p if positive(cap) and positive(p) else None
+    latest_key=max(reports,default="");latest=reports.get(latest_key,{})
+    tprofit,prevprofit,ttmdate=ttm(reports,"profit")
+    trev,prevrev,_=ttm(reports,"revenue")
+    ttm_change=pct_change(tprofit,prevprofit)
+    bps=latest.get("book");pb=ratio(p,bps);eps_ttm=ratio(tprofit,shares)
+    pe=ratio(p,eps_ttm)
+    cyc=u["sector"] in CYCLIC
+    hist=[]
+    for y in range(FY-9,FY+1):
+        a=reports.get(period(y),{});cf=cash.get(period(y),{});d=annual_div(f,y,a)
+        pay=ratio(d["dps"],a.get("eps"));regular_pay=ratio(d["ordinary"],a.get("eps"))
+        fc=cf.get("ocf")-cf["capex"] if good(cf.get("ocf")) and good(cf.get("capex")) else None
+        hist.append({"year":y,"profit":a.get("profit"),"eps":a.get("eps"),"roe":a.get("roe"),"book":a.get("book"),"revenue":a.get("revenue"),"deduct":a.get("deduct"),"margin":a.get("margin"),"ocf":cf.get("ocf"),"fcf":fc,"capex":cf.get("capex"),"dps":d["dps"],"ordinary":d["ordinary"],"divcash":d["total"],"special":d["special"],"transfer":d["transfer"],"div_note":d["why"],"payout":pay*100 if good(pay) else None,"regular_payout":regular_pay*100 if good(regular_pay) else None})
+    five=hist[-5:];three=hist[-3:];last=five[-1];roe5=avg([x["roe"] for x in five])
+    # Any known cash stress is preserved; missing data is never assumed zero.
+    divcash=[x["divcash"] for x in three];ocfs=[x["ocf"] for x in three];fcfs=[x["fcf"] for x in three]
+    cover=ratio(sum(ocfs),sum(divcash)) if all(good(x) for x in ocfs+divcash) else None
+    fcover=ratio(sum(fcfs),sum(divcash)) if all(good(x) for x in fcfs+divcash) else None
+    payout=last["payout"]
+    pl="red" if good(last["dps"]) and last["dps"]>0 and good(last["eps"]) and last["eps"]<=0 else test_high(payout,80,100)
+    lights=[lamp("分红能力",[check("最近完整财年现金派息率",payout,pl,"≤80% 绿；≤100% 黄；超过或亏损仍分红红"),check("三年经营现金流覆盖（估算）",cover,test_low(cover,1.5,1),"≥1.5倍绿；≥1倍黄")],[f"自由现金流覆盖 {fmt(fcover)} 倍：独立提示，扩张投资可能降低该比率；分红总额为方案股本估算。"])]
+    prof=[x["profit"] for x in five]
+    falls=[pct_change(b,a) for a,b in zip(prof,prof[1:])]
+    fallcount=sum(x is not None and x<-10 for x in falls)
+    known=len([x for x in falls if x is not None])
+    lastfall=falls[-1]
+    run3=all(good(x) and x<0 for x in falls[-3:])
+    ql="red" if fallcount>=2 or (good(lastfall) and lastfall<-30) or any(good(x) and x<0 for x in prof[-1:]) else "gray" if known!=4 else "yellow" if fallcount or run3 else "green"
+    ocf_ratio=ratio(sum(ocfs),sum(x["profit"] for x in three)) if all(good(x) for x in ocfs+[x["profit"] for x in three]) else None
+    tlevel="red" if (good(tprofit) and tprofit<0) or (good(ttm_change) and ttm_change<-40) else "gray" if not good(ttm_change) else "yellow" if ttm_change<-15 else "green"
+    lights.append(lamp("盈利质量",[check("五年平均加权ROE",roe5,test_low(roe5,10,6),"≥10%绿；≥6%黄"),check("五年明显利润下降次数",fallcount if known==4 else None,ql,"下降超过10%计一次；≥2次或最近年降超30%红"),check("三年经营现金流/归母净利润",ocf_ratio,test_low(ocf_ratio,.8,.5),"≥0.8倍绿；≥0.5倍黄（合并现金流代理）"),check("最新滚动归母利润同比%",ttm_change,tlevel,"降超15%黄；降超40%或亏损红")]))
+    ds=[x["ordinary"] for x in five]
+    dchange=[pct_change(b,a) for a,b in zip(ds,ds[1:])]
+    complete=all(good(x) for x in ds)
+    transfers=any(x["transfer"] for x in five)
+    # share changes can make per-share history non-comparable; suppress a potentially spurious decline.
+    approx_sh=[ratio(x["profit"],x["eps"]) for x in five]
+    capital_change=any(positive(a) and positive(b) and abs(b/a-1)>.15 for a,b in zip(approx_sh,approx_sh[1:])) or (positive(shares) and positive(approx_sh[-1]) and abs(shares/approx_sh[-1]-1)>.15)
+    suspicious=any(positive(a) and positive(b) and b>2*a and good(x["payout"]) and x["payout"]>100 and not x["special"] for a,b,x in zip(ds,ds[1:],five[1:]))
+    decline=sum(good(x) and x<-10 for x in dchange)
+    consecutive=0
+    for x in reversed(ds):
+        if positive(x):consecutive+=1
+        else:break
+    stable="gray"
+    if complete and not (transfers or capital_change or suspicious):
+        stable="red" if any(good(x) and x<=-25 for x in dchange) or all(good(x) and x<-10 for x in dchange[-2:]) or decline>=3 or consecutive<3 else "yellow" if decline or consecutive<5 or any(x["special"] for x in five) else "green"
+        # Older decline recovered to 95% of pre-decline DPS and last two years stable.
+        if stable=="red" and consecutive>=3 and positive(max(ds)) and ds[-1]>=.95*max(ds) and all(good(x) and x>=-10 for x in dchange[-2:]) and good(payout) and payout<=80:
+            stable="yellow"
+    lights.append(lamp("分红稳定",[check("连续分红年数（近五年）",consecutive if complete else None,stable,"5年且无明显下降绿；3–4年或轻度下降黄；大幅或连续下降红")],[f"明显下降次数：{decline if complete else '待核实'}；特别分红有明示时剔除；疑似特别分红、送转或股本显著变化时不作错误比较。"]+(["存在股本变化、送转或疑似特别分红，历史可比性不足。"] if transfers or capital_change or suspicious else [])))
+    debt=latest.get("debt") if latest_key and age(latest_key)<=185 else None;g,y=(60,75) if u["sector"] in UTILITY else (50,70)
+    lights.append(lamp("财务安全",[check("最近报告期资产负债率%",debt,test_high(debt,g,y),f"≤{g}%绿；≤{y}%黄；更高红")],[f"利息保障倍数（如有）：{fmt(latest.get('interest_cover'))}；资产负债率不是全部偿债能力。"]))
+    history_data=state.get("history",{}).get(c,{})
+    valuation_both={k:valuation_rank(history_data,k,tprofit) for k in ("PE","PB")}
+    vr=valuation_both["PB" if cyc else "PE"]
+    lights.append(lamp("历史估值",[check(f"近五年{vr['metric']}分位%",vr["rank"],vr["level"],"≤40%绿；≤75%黄；更高或亏损红")],[f"BaoStock 最近有效交易日 {vr['date'] or '无'}，正值历史样本 {vr['count']}；不足约五年不评级，非当日估值。"]))
+    # Models use contiguous complete annual ROE and earnings, current share count, cash payout.
+    longhist=hist if cyc else five
+    validhist=[x for x in longhist if good(x["profit"]) and good(x["roe"])]
+    history_ok=all(good(x["profit"]) and good(x["roe"]) for x in five)
+    es=[ratio(x["profit"],shares) for x in validhist] if history_ok else []
+    ros=[x["roe"] for x in validhist] if history_ok else []
+    if es and not all(good(x) for x in es):es=[]
+    # Exclude special or above-100% distributions from normal cash payout estimator, not from health alerts.
+    payhist=[x["regular_payout"]/100 for x in five if good(x["regular_payout"]) and 0<=x["regular_payout"]<=100 and not x["transfer"]]
+    npay=min(.8,median(payhist[-3:])) if len(payhist)>=3 and not suspicious else None
+    cpay=min(.65,npay*.8) if good(npay) else None
+    # If operating cash fails to cover dividends, haircut scenario payout rather than masking risk.
+    if good(cpay) and good(cover) and cover<1:cpay*=max(0,cover)
+    forecast=state.get("forecasts",{}).get(c,{})
+    fe=median(forecast.get("eps",[])) if 0<=age(forecast.get("date"))<=21 and forecast.get("years")==list(range(TODAY.year,TODAY.year+3)) and len(forecast.get("eps",[]))==3 and (forecast.get("reports") or 0)>=3 else None
+    normal=median(es) if es else None
+    if good(normal) and good(fe):normal=(normal+fe)/2
+    conservative=quantile(es,.25) if es else None
+    if good(conservative):
+        haircut=.7 if cyc else .8
+        bounds=[conservative*haircut if conservative>0 else conservative,normal*haircut if normal>0 else normal]
+        if good(fe):bounds.append(fe*haircut if fe>0 else fe)
+        if good(eps_ttm):bounds.append(eps_ttm*haircut if eps_ttm>0 else eps_ttm)
+        conservative=min(bounds)
+    upside=quantile(es,.75) if es else None
+    if good(upside) and good(normal):upside=max(upside,normal)
+    scenarios={}
+    for key,e,pa in (("conservative",conservative,cpay),("normal",normal,npay),("upside",upside,min(.85,npay+.05) if good(npay) else None),("stress",conservative*.7 if positive(conservative) else conservative,cpay*.8 if good(cpay) else None)):
+        dps=max(0,e)*pa if good(e) and good(pa) else None
+        scenarios[key]={"eps":e,"payout":pa*100 if good(pa) else None,"dps":dps,"yield":ratio(dps*100,p) if good(dps) else None,"pe":ratio(p,e)}
+    rn=median(ros) if ros else None
+    rc=quantile(ros,.25) if ros else None
+    if good(rc) and rc>0:rc*=.8
+    # Stress current capital base as well; historical ROE is not a guaranteed floor.
+    current_roe=ratio(tprofit,shares*bps)*100 if good(tprofit) and positive(shares) and positive(bps) else None
+    if good(rc) and good(current_roe):rc=min(rc,current_roe*.8 if current_roe>0 else current_roe)
+    ru=quantile(ros,.75) if ros else None
+    returns={}
+    for key,roe,pa,k in (("conservative",rc,cpay,0),("normal",rn,npay,.4 if cyc else .5),("upside",ru,min(.85,npay+.05) if good(npay) else None,.65 if cyc else .75)):
+        returns[key]=scenario_return(roe,pa,k,pb,bps,u["sector"]=="高速公路")
+    # Historical sample count and current fundamental freshness gate. No manual sign-off.
+    reasons=[]; missing=[]
+    cs=scenarios["conservative"];nr=returns["normal"];cr=returns["conservative"]
+    tests=[("总市值不足300亿元",cap,300,">="),("五年ROE不足8%",roe5,8,">="),("保守PE超过15倍",cs["pe"],15,"<="),("保守股息率不足4%",cs["yield"],4,">="),("正常总回报不足10%",nr["total"] if nr else None,10,">="),("保守总回报不足6%",cr["total"] if cr else None,6,">=")]
+    for label,value,limit,op in tests:
+        if not good(value):missing.append(label.split("不足")[0].split("超过")[0]+"缺数据")
+        elif (value<limit if op==">=" else value>limit):reasons.append(label)
+    if not fresh:missing.append("本次未取得有效报价")
+    if good(tprofit) and tprofit<=0:reasons.append("最新TTM归母利润非正")
+    if not 0<=age(f.get("reports_date"))<=21 or not 0<=age(f.get("div_date"))<=21 or not 0<=age(f.get("cash_date"))<=21:missing.append("财务或分红更新超期")
+    if not latest_key or age(latest_key)>185:missing.append("最新报告期过旧")
+    if not history_ok:missing.append("五个完整财年盈利/ROE不足")
+    if good(conservative) and conservative<=0:reasons.append("保守盈利非正")
+    if capital_change:missing.append("历史股本变化显著，跨期模型仅供参考")
+    reds=[x["title"] for x in lights if x["level"]=="red"]
+    grays=[x["title"] for x in lights if x["level"]=="gray"]
+    if reds:status="风险关注"
+    elif reasons:status="暂不达标"
+    elif missing or grays:status="数据待补"
+    else:status="估值候选"
+    # Some caution flags may coexist with missing data, never hide them.
+    signals=[]
+    if good(ttm_change):signals.append(f"滚动归母利润同比 {ttm_change:+.1f}%")
+    if good(last["deduct"]) and positive(last["profit"]):
+        signals.append(f"最近完整财年扣非/归母利润 {last['deduct']/last['profit']*100:.1f}%")
+    if good(fcover) and fcover<1:signals.append("三年简化自由现金流估算不足以覆盖现金分红")
+    if capital_change:signals.append("股本变化较大，盈利与每股历史可能不可比；勿将历史值视为未来底线")
+    if u["sector"] in CYCLIC:question="供给会否扩张、产品价差收窄？历史低谷利润能否重复出现？"
+    elif u["sector"] in UTILITY:question="监管价格、利用小时或收费期限变化，能否抵消资本开支和融资成本？"
+    else:question="资费、用户增长和资本开支能否带来持续现金回报？"
+    return {**u,"quote":q,"quote_current":fresh,"price":p,"cap":cap,"pb":pb,"pe":pe,"eps_ttm":eps_ttm,"ttm_profit":tprofit,"ttm_previous":prevprofit,"ttm_revenue":trev,"ttm_revenue_previous":prevrev,"ttm_change":ttm_change,"ttm_date":ttmdate,"roe5":roe5,"latest_period":latest_key or None,"debt":debt,"book":bps,"hist":hist,"lamps":lights,"valuation":vr,"valuation_both":valuation_both,"scenarios":scenarios,"returns":returns,"normal_years":len(ros),"forecast":forecast if good(fe) else None,"status":status,"reasons":reasons,"missing":missing+grays,"risk":reds,"signals":signals,"question":question,"dates":{k:f.get(k+"_date") for k in ("reports","cash","div")}}
+def industry_summary(rows,state):
+    items=[]
+    for sec in dict.fromkeys(x["sector"] for x in UNIVERSE):
+        group=[x for x in rows if x["sector"]==sec]
+        periods={x["ttm_date"] for x in group if x["ttm_date"]}
+        p=max(periods,default=None)
+        matched=[x for x in group if x["ttm_date"]==p and all(good(x[k]) for k in ("ttm_profit","ttm_previous","ttm_revenue","ttm_revenue_previous"))]
+        pr=pct_change(sum(x["ttm_profit"] for x in matched),sum(x["ttm_previous"] for x in matched)) if matched else None
+        rev=pct_change(sum(x["ttm_revenue"] for x in matched),sum(x["ttm_revenue_previous"] for x in matched)) if matched else None
+        if not good(pr) or not good(rev) or len(matched)<max(1,math.ceil(len(group)*.6)):trend="数据不足"
+        elif pr>=10 and rev>=0:trend="样本盈利改善"
+        elif pr<-10:trend="样本盈利承压"
+        else:trend="样本盈利变化温和/分化"
+        items.append({"sector":sec,"count":len(group),"matched":len(matched),"period":p,"profit_change":pr,"revenue_change":rev,"trend":trend})
+    return items
+def demo_state():
+    # Explicit synthetic fixtures, never publish to the live workflow.
+    state={"version":6,"fund":{},"quotes":{},"history":{},"forecasts":{}}
+    for i,u in enumerate(UNIVERSE):
+        c=u["code"];p=20+i/2;sh=5e9;cap=p*sh/1e8
+        state["quotes"][c]={"price":p,"cap":cap,"date":TODAY.isoformat(),"source":"虚构演示"}
+        f={"reports":{},"cash":{},"div":{"items":[],"pending":[],"unresolved":[]},"reports_date":TODAY.isoformat(),"cash_date":TODAY.isoformat(),"div_date":TODAY.isoformat()}
+        for y in range(FY-9,FY+1):
+            f["reports"][period(y)]={"profit":sh*(3+.06*(y-FY)),"eps":3+.06*(y-FY),"roe":15+i/10,"book":20,"revenue":sh*10,"deduct":sh*2.5,"debt":38+i%4*9,"notice":None}
+            f["cash"][period(y)]={"ocf":sh*4,"capex":sh,"notice":None}
+            f["div"]["items"].append({"year":y,"period":period(y),"ex":f"{y+1}-04-01","dps":1.9,"shares":sh,"special":False,"transfer":False,"zero":False})
+        # Construct a disclosed latest cumulative report matching prior year.
+        m=9 if TODAY.month>=11 else 6 if TODAY.month>=9 else 3 if TODAY.month>=5 else 9
+        yy=TODAY.year if TODAY.month>=5 else TODAY.year-1
+        day={3:31,6:30,9:30}[m]
+        for y in (yy,yy-1):
+            key=f"{y}-{m:02}-{day}"
+            f["reports"][key]={"profit":sh*3*m/12,"eps":3*m/12,"roe":15*m/12,"book":20,"revenue":sh*10*m/12,"deduct":sh*2.5*m/12,"debt":38+i%4*9,"notice":None}
+        state["fund"][c]=f
+        points=[]
+        for j in range(261):
+            d=TODAY-dt.timedelta(days=(260-j)*7)
+            points.append([d.isoformat(),8+(j%40)/5,1+(j%20)/20,p])
+        state["history"][c]={"points":points,"fetched":TODAY.isoformat(),"source":"虚构演示"}
+    return state
+def main():
+    parser=argparse.ArgumentParser(description="HIS V6 A-share automatic research")
+    parser.add_argument("--mode",choices=["auto","daily","fundamentals"],default="auto")
+    parser.add_argument("--state",default="state.json")
+    parser.add_argument("--out",default="_site")
+    parser.add_argument("--demo",action="store_true")
+    parser.add_argument("--history-child",nargs=2,help=argparse.SUPPRESS)
+    parser.add_argument("--forecast-child",help=argparse.SUPPRESS)
+    args=parser.parse_args()
+    if args.history_child:return weekly_history_child(*args.history_child)
+    if args.forecast_child:return forecast_child(args.forecast_child)
+    old=load(args.state,{})
+    if old.get("version")!=6 or old.get("demo"):old={"version":6}
+    state=demo_state() if args.demo else old
+    new=state["quotes"] if args.demo else quotes()
+    mode=args.mode
+    if mode=="auto":mode="fundamentals" if not state.get("last_fund_attempt") else "daily"
+    if not args.demo:
+        q=state.setdefault("quotes",{})
+        for c,v in new.items():
+            if str(v["date"])>=str(q.get(c,{}).get("date","")):q[c]=v
+        new={c:v for c,v in new.items() if q.get(c)==v}
+        if mode=="fundamentals":
+            state["last_fund_attempt"]=TODAY.isoformat()
+            refresh_finance(state)
+            save(args.state,state)
+            p=Path(args.out).parent/"history_update.json"
+            if p.exists():p.unlink()
+            run_child(["--history-child",args.state,str(p)],210)
+            state.setdefault("history",{}).update(load(p,{}))
+            save(args.state,state)
+            p=Path(args.out).parent/"forecast_update.json"
+            if p.exists():p.unlink()
+            run_child(["--forecast-child",str(p)],100)
+            state.setdefault("forecasts",{}).update(load(p,{}))
+            industry_refresh(state)
+            nbs_refresh(state)
+    rows=[evaluate(u,state,new) for u in UNIVERSE]
+    for r in rows:
+        same=[x for x in rows if x["sector"]==r["sector"] and x["code"]!=r["code"]]
+        own=(r.get("hist") or [{}])[-1]
+        margins=[x["hist"][-1]["margin"] for x in same if x.get("hist") and good(x["hist"][-1].get("margin"))]
+        roes=[x["roe5"] for x in same if good(x.get("roe5"))]
+        r["peer_evidence"]={"year":own.get("year"),"margin":own.get("margin"),"margin_median":median(margins),"margin_samples":len(margins),"roe5_median":median(roes),"roe_samples":len(roes)}
+    # Do not mark a stale/partial refresh as an exit. Only compare known, complete research decisions.
+    prev=state.get("decisions",{});events=state.get("events",[])
+    if len(new)>=25 and not args.demo:
+        comparable={"估值候选","暂不达标","风险关注"}
+        for r in rows:
+            c=r["code"];status=r["status"]
+            if r["quote_current"] and not r["missing"] and status in comparable:
+                if c in prev and prev[c]!=status:
+                    events.append({"date":TODAY.isoformat(),"code":c,"name":r["name"],"from":prev[c],"to":status,"reason":r["reasons"]+r["risk"]})
+                prev[c]=status
+            elif r["quote_current"] and r["risk"] and prev.get(c)=="估值候选" and not r["missing"]:
+                events.append({"date":TODAY.isoformat(),"code":c,"name":r["name"],"from":prev[c],"to":"风险关注","reason":r["risk"]})
+                prev[c]="风险关注"
+        state["decisions"]=prev
+        state["events"]=events[-100:]
+    snapshot={"version":6,"generated":NOW,"mode":mode,"demo":args.demo,"quote_coverage":len(new),"universe_count":len(UNIVERSE),"last_fund_attempt":state.get("last_fund_attempt"),"rows":rows,"industries":industry_summary(rows,state),"industry_prices":state.get("industry",{}),"nbs":state.get("nbs",{}),"events":state.get("events",[])}
+    if not args.demo:save(args.state,state)
+    save(Path(args.out)/"snapshot.json",snapshot)
+    print("V6 SNAPSHOT",json.dumps({"mode":mode,"quote_coverage":len(new),"reports":sum(bool(r["latest_period"]) for r in rows),"roe5":sum(good(r["roe5"]) for r in rows),"historical_valuation":sum(good(r["valuation"]["rank"]) for r in rows),"candidates":sum(r["status"]=="估值候选" for r in rows)},ensure_ascii=False),flush=True)
+if __name__=="__main__":main()
