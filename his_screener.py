@@ -492,6 +492,99 @@ def ah_pairs(a,h,universe,previous,today,sources):
     return result,meta
 
 
+
+def cagr(values):
+    if len(values)!=3 or not all(valid(x) and x>0 for x in values): return NAN
+    return ((values[-1]/values[0])**.5-1)*100
+
+def tencent_symbol(code):
+    if code.startswith(("60","68")): return "sh"+code
+    if code.startswith(("00","30")): return "sz"+code
+    if code.startswith(("43","83","87","88","92")): return "bj"+code
+    return ""
+
+def parse_cap_response(raw,a,today):
+    count=0
+    for sym,body in re.findall(r'v_((?:sh|sz|bj)\d{6})="([^"]*)"',raw):
+        f=body.split("~")
+        code=sym[2:]
+        if code not in a or len(f)<46 or f[2]!=code: continue
+        p,cap,flt=num(f[3]),num(f[45]),num(f[44])
+        d=parse_day(f[30][:8]) if len(f[30])>=8 else None
+        ref=num(a[code].get("最新价"))
+        # Reject invalid dates, implausible share counts and inconsistent quote fields.
+        if not (d and 0<=(today-d).days<=7 and valid(p) and p>0 and valid(ref) and ref>0
+                and abs(p/ref-1)<=.08 and valid(cap) and cap>0 and valid(flt) and 0<=flt<=cap*1.01
+                and 1e6<=cap*1e8/p<=1e12): continue
+        a[code].update(_cap_yi=cap*ref/p,_cap_source="腾讯A股总市值（亿人民币，按主行情价格同比例调整；A/H共用A股口径）",_cap_date=d.isoformat())
+        count+=1
+    return count
+
+def market_cap_enrich(a,today,sources,forecasts):
+    import requests
+    start=time.monotonic()
+    # Prioritize covered forecasts, then other issuers; no retries on provider refusal.
+    codes=sorted((c for c in a if tencent_symbol(c)),key=lambda c:(c not in forecasts,c))
+    n=0; errors=0; batches=0
+    with requests.Session() as session:
+        for i in range(0,len(codes),100):
+            if time.monotonic()-start>=85 or errors>=2: break
+            batch=codes[i:i+100]
+            try:
+                r=session.get("https://qt.gtimg.cn/q="+",".join(map(tencent_symbol,batch)),
+                              headers={"Referer":"https://gu.qq.com/","User-Agent":"Mozilla/5.0"},timeout=(3,5))
+                r.raise_for_status()
+                ok=parse_cap_response(r.content.decode("gb18030",errors="replace"),a,today)
+                batches+=1;n+=ok
+                if not ok: errors+=1
+                else: errors=0
+            except Exception as e:
+                errors+=1
+                print("CAP batch unavailable:",str(e)[:150],flush=True)
+            time.sleep(.35)
+    sources.append({"接口":"腾讯公开批量A股行情","用途":"市值补充；不覆盖主行情","成功证券":n,"尝试批次":batches})
+    print("CAP COVERAGE:",n,"/",len(codes),flush=True)
+
+# Public-domain EIA spot series via FRED; independent from stock scan.
+INDUSTRY_SERIES={
+    "DCOILBRENTEU":("布伦特原油","USD/bbl","EIA / FRED"),
+    "DCOILWTICO":("WTI原油","USD/bbl","EIA / FRED"),
+}
+def parse_series_csv(raw,code,today):
+    import csv,io
+    points={}
+    for r in csv.DictReader(io.StringIO(raw)):
+        date=parse_day(r.get("observation_date") or r.get("DATE"))
+        x=num(r.get(code))
+        if date and date<=today and date>=today-dt.timedelta(days=400) and valid(x):
+            points[date.isoformat()]=x
+    return [{"date":d,"value":v} for d,v in sorted(points.items())][-260:]
+
+def industry_data(today,previous,sources,demo=False):
+    if demo: return {}
+    import requests
+    old=previous.get("meta",{}).get("industry_series",{})
+    result={}
+    for code,(label,unit,source) in INDUSTRY_SERIES.items():
+        url="https://fred.stlouisfed.org/graph/fredgraph.csv"
+        link="https://fred.stlouisfed.org/series/"+code
+        try:
+            r=requests.get(url,params={"id":code,"cosd":(today-dt.timedelta(days=400)).isoformat()},timeout=(3,6))
+            r.raise_for_status()
+            if len(r.content)>2_000_000: raise ValueError("response too large")
+            points=parse_series_csv(r.text,code,today)
+            if len(points)<10: raise ValueError("insufficient dated observations")
+            result[code]={"label":label,"unit":unit,"source":source,"url":link,"points":points,"fetched":today.isoformat(),"cached":False}
+        except Exception as e:
+            if isinstance(old,dict) and isinstance(old.get(code),dict):
+                result[code]={**old[code],"cached":True}
+            else:
+                result[code]={"label":label,"unit":unit,"source":source,"url":link,"points":[],"cached":False}
+            result[code]["error"]="接口本次未更新"
+            print("INDUSTRY",code,"unavailable:",str(e)[:160],flush=True)
+    return result
+
+
 def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends, debt, fx, fx_source, reviews, asof, bp, demo=False, universe_names=None, pair_map=None):
     seed = {r[0]:r for r in SEED}
     codes = list(seed) if args.universe=="seed" or demo else sorted(set(universe_names or {}) | {k for k in a if mainland_code(k)} | set(seed))
@@ -513,11 +606,15 @@ def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends
         override_reports = all(valid(x) for x in override_eps)
         if override_reports:
             forecast = override_eps
-        hist, ocf, ratios = [], [], []
+        hist, ocf, ratios, roes, margins, revenues, profits = [], [], [], [], [], [], []
         notes = []
         for y in historical_years:
             r = annual.get(y,{}).get(code,{})
             ep = val(r,"每股收益","基本每股收益")
+            roes.append(val(r,"净资产收益率","加权净资产收益率"))
+            margins.append(val(r,"销售毛利率","毛利率"))
+            revenues.append(val(r,"营业收入-营业收入","营业总收入-营业总收入","营业总收入","营业收入"))
+            profits.append(val(r,"净利润-净利润","归母净利润","归属于母公司股东的净利润"))
             hist.append(ep)
             ocf.append(val(r,"每股经营现金流量","每股经营现金流","每股经营现金流量净额"))
             ds_map = dividends.get((y,"0630"))
@@ -563,6 +660,11 @@ def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends
         a_ind=next((clean_name(latest.get(k)) for k in ("所处行业","所属行业","行业") if clean_name(latest.get(k))),"")
         if sector=="待分类" and a_ind:
             sector=a_ind
+        cap=val(a_row,"_cap_yi")
+        book=val(latest,"每股净资产")
+        roe3=statistics.mean(roes) if len(roes)==3 and all(valid(v) for v in roes) else NAN
+        rev_cagr=cagr(revenues)
+        eps_cagr=cagr(hist)
         financial = any(s in (sector+" "+a_ind) for s in ["银行","保险","证券","信托","金融服务","多元金融"])
         st = bool(re.search(r"(^\*?ST|退市)", name,re.I))
         legs = [("A", code, val(a_row,"最新价"), 1., args.tax_a/100)]
@@ -593,6 +695,15 @@ def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends
                  "行业":sector,"所有权_待核实":owner,"原币": "CNY" if market=="A" else "HKD",
                  "发现来源":"原研究名单" if code in seed else "全市场自动发现","A/H配对来源":pair_source,
                  "最新价_原币":px,"行情来源":quote_source,"行情原始时间":quote_stamp,
+                 "A股口径总市值_亿元":cap,"市值来源":a_row.get("_cap_source",""),"市值日期":a_row.get("_cap_date",""),
+                 "三年平均ROE_pct":roe3,"最近年ROE_pct":roes[-1],
+                 "最近年毛利率_pct":margins[-1],"最近年净利润_亿元":profits[-1]/1e8 if valid(profits[-1]) else NAN,
+                 "营收两年CAGR_pct":rev_cagr,"EPS两年CAGR_pct":eps_cagr,
+                 "最近年每股净资产":book,"年报PB":price/book if valid(price) and valid(book) and book>0 else NAN,
+                 **{f"ROE_pct_{y}":v for y,v in zip(historical_years,roes)},
+                 **{f"毛利率_pct_{y}":v for y,v in zip(historical_years,margins)},
+                 **{f"营业收入_亿元_{y}":v/1e8 if valid(v) else NAN for y,v in zip(historical_years,revenues)},
+                 **{f"净利润_亿元_{y}":v/1e8 if valid(v) else NAN for y,v in zip(historical_years,profits)},
                  "HKD兑CNY":rate if market=="H" else NAN,
                  "汇率来源":fx_source if market=="H" else "",
                  "折合人民币股价":price,"预测年份":"/".join(map(str,years)),
@@ -620,12 +731,12 @@ def demo_data(years,hist):
     seeds = SEED[:4]
     a,h,forecasts,annual,dividends,debt = {},{},{},{},{},{}
     for i,(c,hk,name,sector,owner) in enumerate(seeds):
-        a[c]={"名称":name,"最新价":[20,10,16,30][i]}
+        a[c]={"名称":name,"最新价":[20,10,16,30][i],"_cap_yi":[500,80,300,120][i],"_cap_source":"虚构演示"}
         if hk: h[hk]={"最新价":[17,9,15,26][i]}
         forecasts[c]=([2,2.1,2.2] if i!=3 else [NAN,2,1], 12)
         debt[c]={"资产负债率":[35,60,30,45][i]}
         for y in hist:
-            annual.setdefault(y,{})[c]={"每股收益":2, "每股经营现金流量":2.4, "所处行业":"煤炭"}
+            annual.setdefault(y,{})[c]={"每股收益":2, "每股经营现金流量":2.4, "所处行业":"煤炭","净资产收益率":12,"销售毛利率":30,"营业收入-营业收入":2e10,"净利润-净利润":2e9,"每股净资产":10}
             dividends.setdefault((y,"0630"),{})[c]=[(0.4,"",False)]
             dividends.setdefault((y,"1231"),{})[c]=[(0.8,"",False)]
     return a,h,forecasts,annual,dividends,debt
@@ -958,11 +1069,13 @@ def main():
         debt=optional("资产负债表", lambda: records(ld.fetch("stock_zcfz_em",date=bp)))
         fx,fx_source=load_fx(ld,args.hkd_cny)
         sources=ld.sources
+        market_cap_enrich(a,today,sources,forecasts)
         if args.universe=="all":
             universe_names,market_scan=listed_universe(a,previous,today,sources)
             pair_map,ah_meta=ah_pairs(a,h,universe_names,previous,today,sources)
     if not universe_names:
         market_scan.update(universe_a=len(SEED),quoted_a=sum(c in a for c,*_ in SEED))
+    sector_series=industry_data(today,previous,sources,demo=args.demo)
     df=build_rows(args,years,historical_years,a,h,forecasts,annual,dividends,debt,fx,fx_source,reviews,stamp,bp,args.demo,
                   universe_names=universe_names,pair_map=pair_map)
     if args.demo:
@@ -981,6 +1094,8 @@ def main():
     market_scan["review_all"]=int((df["自动池层级"]=="估值复核").sum())
     market_scan["median_coverage"]=int(df["机构中位EPS"].notna().sum())
     market_scan["ttm_coverage"]=int(df["A股TTM每股分红_CNY"].notna().sum())
+    market_scan["cap_coverage_a"]=int(ar["A股口径总市值_亿元"].notna().sum())
+    market_scan["roe_coverage_a"]=int(ar["三年平均ROE_pct"].notna().sum())
     print("SCAN SUMMARY:",json.dumps(market_scan,ensure_ascii=False),flush=True)
     order={"重点研究（理想财务阈值）":0,"研究池（最低财务阈值）":1,
            "财务初筛通过·待人工研判":2,"扩展观察（非央企或待核实）":3,"估值复核（保守不足）":4,"不达标":5,"缺数据":6}
@@ -1007,12 +1122,15 @@ def main():
     if not review_file.exists():
         template.to_csv(review_file,index=False,encoding="utf-8-sig")
     meta={"mode":"synthetic demo" if args.demo else "live API fetch","generated":stamp,
-          "engine_version":"3.0","market_scan":market_scan,"ah_mapping":ah_meta,"quote_coverage":{"A":len(a),"H":len(h)},
+          "engine_version":"4.0","industry_series":sector_series,"market_scan":market_scan,"ah_mapping":ah_meta,"quote_coverage":{"A":len(a),"H":len(h)},
           "scenario_model":"2.0: sector haircut + historical EPS cap + payout haircut + deep stress; not a profit floor",
           "forecast_years":years,"historical_years":historical_years,"balance_period":bp,
           "fx_source":fx_source,"fx_hkd_cny":fx if valid(fx) else None,
           "params":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},"sources":sources,
-          "limitations":["年报EPS与经营现金流采用每股口径，股本变化可影响比值。",
+          "limitations":["新增市值与三年ROE等筛选由浏览器本地设置；公开默认历史仍采用原V3财务规则。",
+                         "A/H市值采用同发行人A股总市值口径，非两地市值相加；字段缺失不估造。年报PB基于最近完整年度每股净资产，并非实时PB。",
+                         "行业雷达首版自动油价与上市公司年度财务趋势，不把价格走势当作行业全面景气结论。",
+                         "年报EPS与经营现金流采用每股口径，股本变化可影响比值。",
                          "分红估算使用财年中报与年报实施方案，季度/特别分红、送转或重复记录须人工复核。",
                          "一致预期不是保守盈利底线，近三年派息率不等于未来承诺。",
                          "可选机构明细仅用近180天且三个预测年度完整的每机构最新报告，至少3家计算中位数；缺失时不伪造。",
