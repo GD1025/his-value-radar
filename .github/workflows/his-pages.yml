@@ -105,7 +105,7 @@ jobs:
               url="https://"+owner.lower()+".github.io/"+quote(name)+"/snapshot.json"
               public={}
               try:
-                  req=urllib.request.Request(url,headers={"User-Agent":"HIS-Radar/3.0","Accept":"application/json"})
+                  req=urllib.request.Request(url,headers={"User-Agent":"HIS-Radar/4.0","Accept":"application/json"})
                   with urllib.request.urlopen(req,timeout=15) as r:
                       raw=r.read(MAX_BYTES+1)
                   if len(raw)<=MAX_BYTES:
@@ -127,11 +127,11 @@ jobs:
                       "complete":sum(r.get("自动池层级") in ("候选池","估值复核","不达标") and positive(r.get("最新价_原币")) for r in a)}
 
           def version3(d):
-              return d.get("meta",{}).get("engine_version")=="3.0" and d.get("meta",{}).get("market_scan",{}).get("requested")=="all"
+              return d.get("meta",{}).get("engine_version") in ("3.0","4.0") and d.get("meta",{}).get("market_scan",{}).get("requested")=="all"
 
           def quality(candidate,old):
               if not usable(candidate): return False,"本次未取得可用真实行情快照"
-              if not version3(candidate): return False,"本次不是V3全市场扫描"
+              if not version3(candidate) or candidate["meta"].get("engine_version")!="4.0": return False,"本次不是V4全市场扫描"
               c=metrics(candidate)
               listing=candidate["meta"].get("market_scan",{}).get("exchange_listing_count",0)
               # Thresholds are conservative operational guards, NOT the official listed-security count.
