@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-HIS 动态价值选股池 v3.0（全市场扫描与候选池跟踪）
+HIS 动态价值选股池 v5.0（传统行业研究白名单）
 运行: python his_screener.py --help
 依赖: pip install -U akshare pandas
 离线测试: python his_screener.py --demo
@@ -23,43 +23,39 @@ import pandas as pd
 # 重大资产重组、上市状态及A/H普通股权利。不是已经达标的推荐名单。
 # A股代码, H股代码(同一发行人), 名称, 行业, 初始属性
 SEED = [
-    ("601088","01088","中国神华","煤炭","央企"),
-    ("601898","01898","中煤能源","煤炭","央企"),
-    ("601225","","陕西煤业","煤炭","地方国企"),
-    ("600188","01171","兖矿能源","煤炭","地方国企"),
-    ("000983","","山西焦煤","煤炭","地方国企"),
-    ("601857","00857","中国石油","油气","央企"),
-    ("600938","00883","中国海油","油气","央企"),
-    ("600028","00386","中国石化","油气","央企"),
-    ("601919","01919","中远海控","集运","央企"),
-    ("600026","01138","中远海能","油运","央企"),
-    ("601872","","招商轮船","油运/干散货","央企"),
-    ("601866","02866","中远海发","航运服务","央企"),
-    ("600941","00941","中国移动","通信","央企"),
-    ("601728","00728","中国电信","通信","央企"),
-    ("600050","","中国联通","通信","央企"),
-    ("600900","","长江电力","水电","央企"),
-    ("600025","","华能水电","水电","央企"),
-    ("600886","","国投电力","电力","央企"),
-    ("600795","","国电电力","电力","央企"),
-    ("601985","","中国核电","核电","央企"),
-    ("003816","01816","中国广核","核电","央企"),
-    ("600011","00902","华能国际","火电","央企"),
-    ("600027","01071","华电国际","火电","央企"),
-    ("601600","02600","中国铝业","有色金属","央企"),
-    ("600362","00358","江西铜业","有色金属","地方国企"),
-    ("601899","02899","紫金矿业","有色金属","地方国企"),
-    ("600019","","宝钢股份","钢铁","央企"),
-    ("600585","00914","海螺水泥","水泥","地方国企"),
-    ("601006","","大秦铁路","铁路","央企"),
-    ("601816","","京沪高铁","铁路","央企"),
-    ("601298","06198","青岛港","港口","地方国企"),
-    ("600018","","上港集团","港口","地方国企"),
-    ("600377","00177","宁沪高速","高速公路","地方国企"),
-    ("600350","","山东高速","高速公路","地方国企"),
-    ("601668","","中国建筑","建筑","央企"),
-    ("601800","01800","中国交建","建筑","央企"),
+    ('601088', '01088', '中国神华', '煤炭', '央企'),
+    ('601898', '01898', '中煤能源', '煤炭', '央企'),
+    ('601225', '', '陕西煤业', '煤炭', '地方国企'),
+    ('600188', '01171', '兖矿能源', '煤炭', '地方国企'),
+    ('000983', '', '山西焦煤', '煤炭', '地方国企'),
+    ('601857', '00857', '中国石油', '油气', '央企'),
+    ('600938', '00883', '中国海油', '油气', '央企'),
+    ('600028', '00386', '中国石化', '油气', '央企'),
+    ('601919', '01919', '中远海控', '集运', '央企'),
+    ('600026', '01138', '中远海能', '油运', '央企'),
+    ('601872', '', '招商轮船', '油运/干散货', '央企'),
+    ('600941', '00941', '中国移动', '通信', '央企'),
+    ('601728', '00728', '中国电信', '通信', '央企'),
+    ('600050', '', '中国联通', '通信', '央企'),
+    ('600900', '', '长江电力', '水电', '央企'),
+    ('600025', '', '华能水电', '水电', '央企'),
+    ('600886', '', '国投电力', '电力', '央企'),
+    ('600795', '', '国电电力', '电力', '央企'),
+    ('601985', '', '中国核电', '核电', '央企'),
+    ('003816', '01816', '中国广核', '核电', '央企'),
+    ('600011', '00902', '华能国际', '火电', '央企'),
+    ('600027', '01071', '华电国际', '火电', '央企'),
+    ('601600', '02600', '中国铝业', '有色金属', '央企'),
+    ('600362', '00358', '江西铜业', '有色金属', '地方国企'),
+    ('601899', '02899', '紫金矿业', '有色金属', '地方国企'),
+    ('601006', '', '大秦铁路', '铁路', '央企'),
+    ('601816', '', '京沪高铁', '铁路', '央企'),
+    ('601298', '06198', '青岛港', '港口', '地方国企'),
+    ('600018', '', '上港集团', '港口', '地方国企'),
+    ('600377', '00177', '宁沪高速', '高速公路', '地方国企'),
+    ('600350', '', '山东高速', '高速公路', '地方国企'),
 ]
+MOAT = {'601088': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '601898': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '601225': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '600188': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '000983': {'type': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, '601857': {'type': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, '600938': {'type': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, '600028': {'type': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, '601919': {'type': '周期竞争优势', 'basis': '航线网络、规模、联盟与成本；运价由供需及运力周期决定'}, '600026': {'type': '周期竞争优势', 'basis': '船队规模、客户与航线；运价高度周期性'}, '601872': {'type': '周期竞争优势', 'basis': '船队、运营和客户规模；运价高度周期性'}, '600941': {'type': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, '601728': {'type': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, '600050': {'type': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, '600900': {'type': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, '600025': {'type': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, '600886': {'type': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, '600795': {'type': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, '601985': {'type': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, '003816': {'type': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, '600011': {'type': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, '600027': {'type': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, '601600': {'type': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, '600362': {'type': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, '601899': {'type': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, '601006': {'type': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, '601816': {'type': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, '601298': {'type': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, '600018': {'type': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, '600377': {'type': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}, '600350': {'type': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}}
 NAN = float("nan")
 
 def num(x):
@@ -110,15 +106,23 @@ class Loader:
         self.ak, self.cache, self.hours = ak, cache, hours
         cache.mkdir(parents=True, exist_ok=True)
         self.sources = []
+        self.focus = False
+        self.force_financial = False
+        self.financial_ages = {}
     def fetch(self, names, **kwargs):
         if isinstance(names, str):
             names = [names]
         ident = names[0] + json.dumps(kwargs, sort_keys=True, ensure_ascii=False)
         path = self.cache / (hashlib.sha256(ident.encode()).hexdigest()[:18] + ".csv")
-        if self.hours > 0 and path.exists() and time.time() - path.stat().st_mtime <= self.hours * 3600:
+        ttl=self.hours
+        finance=names[0] in {"stock_profit_forecast_em","stock_yjbb_em","stock_fhps_em","stock_zcfz_em"}
+        if self.focus and finance:
+            ttl=0 if self.force_financial else (72 if names[0]=="stock_profit_forecast_em" else 168 if names[0]=="stock_zcfz_em" else 336)
+        if ttl > 0 and path.exists() and 0<=time.time()-path.stat().st_mtime<=ttl*3600:
             df = pd.read_csv(path, dtype=str, keep_default_na=False)
             stamp = dt.datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
             self.sources.append({"接口": names[0], "参数": kwargs, "抓取时间": stamp, "缓存": True})
+            if finance:self.financial_ages[ident]={"interface":names[0],"params":kwargs,"fetched":stamp,"cached":True}
             print(f"缓存 {names[0]} {kwargs}: {len(df)} 行", flush=True)
             return df
         f = get_api(self.ak, names)
@@ -129,7 +133,14 @@ class Loader:
                 df = f(**kwargs)
                 if not isinstance(df, pd.DataFrame) or df.empty:
                     raise ValueError("接口返回空数据")
-                df.to_csv(path, index=False, encoding="utf-8")
+                if self.focus and finance:
+                    ck=col(df,"代码","股票代码","证券代码","code")
+                    df=df[df[ck].map(codeval).isin({c for c,*_ in SEED})].copy()
+                    if df.empty: raise ValueError("白名单股票数据为空")
+                temp=path.with_suffix(".tmp")
+                df.to_csv(temp,index=False,encoding="utf-8")
+                temp.replace(path)
+                if finance:self.financial_ages[ident]={"interface":names[0],"params":kwargs,"fetched":dt.datetime.now().isoformat(timespec="seconds"),"cached":False}
                 self.sources.append({"接口": f.__name__, "参数": kwargs,
                                      "抓取时间": dt.datetime.now().isoformat(timespec="seconds"), "缓存": False})
                 time.sleep(0.35)
@@ -202,7 +213,70 @@ def quote_records(df, width, provider):
                    "_quote_source":provider,"_quote_stamp":str(row.get(stamp,""))}
     return result
 
+
+def targeted_quotes_parse(raw,today):
+    a,h={},{}
+    expected={tencent_symbol(c):(c,n,"A") for c,hk,n,*_ in SEED}
+    expected.update({"hk"+hk:(hk,n,"H") for c,hk,n,*_ in SEED if hk})
+    for sym,body in re.findall(r'v_((?:sh|sz|bj)\d{6}|hk\d{5})="([^"]*)"',raw):
+        if sym not in expected: continue
+        code,name,market=expected[sym]
+        f=body.split("~")
+        if len(f)<31 or codeval(f[2],6 if market=="A" else 5)!=code: continue
+        px=num(f[3])
+        # Tencent A uses YYYYMMDDhhmmss; H may use YYYY/MM/DD hh:mm:ss.
+        raw_date=f[30].strip()
+        match=re.match(r"^(\d{4})[/-]?(\d{2})[/-]?(\d{2})(?:\D|\d|$)",raw_date)
+        d=parse_day("-".join(match.groups())) if match else None
+        if not (valid(px) and px>0 and d and 0<=(today-d).days<=7): continue
+        row={"代码":code,"名称":name,"最新价":px,"_quote_source":"腾讯财经白名单批量报价（可能延时）","_quote_stamp":d.isoformat()+" "+raw_date}
+        if market=="A" and len(f)>45:
+            cap,flt=num(f[45]),num(f[44])
+            if valid(cap) and cap>0 and valid(flt) and 0<=flt<=cap*1.01 and 1e6<=cap*1e8/px<=1e12:
+                row.update(_cap_yi=cap,_cap_source="腾讯A股总市值（亿人民币；A/H共用）",_cap_date=d.isoformat())
+        (a if market=="A" else h)[code]=row
+    return a,h
+
+def load_focus_quotes(ld,today):
+    import requests
+    symbols=[tencent_symbol(c) for c,*_ in SEED]+["hk"+hk for _,hk,*_ in SEED if hk]
+    a,h={},{}
+    with requests.Session() as session:
+        for i in range(0,len(symbols),40):
+            try:
+                response=session.get("https://qt.gtimg.cn/q="+",".join(symbols[i:i+40]),
+                    headers={"Referer":"https://gu.qq.com/","User-Agent":"Mozilla/5.0"},timeout=(4,8))
+                response.raise_for_status()
+                aa,hh=targeted_quotes_parse(response.content.decode("gb18030",errors="replace"),today)
+                a.update(aa);h.update(hh)
+            except Exception as e:
+                print("FOCUS QUOTE batch failed:",str(e)[:160],flush=True)
+                ld.sources.append({"接口":"腾讯白名单批量行情","状态":"失败","错误":str(e)[:160]})
+                break
+            time.sleep(.35)
+    # Limited targeted Sina A-share fallback, not an all-market request.
+    missing=[c for c,*_ in SEED if c not in a]
+    if missing:
+        try:
+            names={c:n for c,hk,n,*_ in SEED}
+            r=requests.get("https://hq.sinajs.cn/list="+",".join(map(tencent_symbol,missing)),
+                headers={"Referer":"https://finance.sina.com.cn/","User-Agent":"Mozilla/5.0"},timeout=(4,8))
+            r.raise_for_status()
+            for sym,body in re.findall(r'var hq_str_((?:sh|sz|bj)\d{6})="([^"]*)"',r.content.decode("gb18030",errors="replace")):
+                code=sym[2:];f=body.split(",")
+                if code not in missing or len(f)<32:continue
+                px=num(f[3]);d=parse_day(f[30])
+                if valid(px) and px>0 and d and 0<=(today-d).days<=7:
+                    a[code]={"代码":code,"名称":names[code],"最新价":px,"_quote_source":"新浪白名单备用报价（市值未核实）","_quote_stamp":d.isoformat()+" "+f[31]}
+        except Exception as e:
+            print("FOCUS Sina fallback unavailable:",str(e)[:150],flush=True)
+    ld.sources.append({"接口":"腾讯白名单批量行情及新浪定向A股备用","A有效报价":len(a),"H有效报价":len(h),"目标证券数":len(symbols)})
+    print("FOCUS QUOTES:",len(a),len(h),"/",len(symbols),flush=True)
+    return a,h
+
+
 def load_quotes(ld, universe, today):
+    if universe=='seed':return load_focus_quotes(ld,today)
     # AKShare renamed these endpoints in 1.20.46. Support old and new names.
     # Do not invoke Eastmoney push2: it returned Push2RateLimitError in the hosted runner.
     a,h={},{}
@@ -693,7 +767,8 @@ def build_rows(args, years, historical_years, a, h, forecasts, annual, dividends
             d = {"数据模式":"虚构演示" if demo else "接口抓取",
                  "生成时间":asof,"市场":market,"代码":k,"A股代码":code,"名称":name,
                  "行业":sector,"所有权_待核实":owner,"原币": "CNY" if market=="A" else "HKD",
-                 "发现来源":"原研究名单" if code in seed else "全市场自动发现","A/H配对来源":pair_source,
+                 "发现来源":"传统龙头白名单" if code in seed else "全市场自动发现","A/H配对来源":pair_source,
+                 "护城河类型":MOAT.get(code,{}).get("type","待核实"),"护城河依据_待核实":MOAT.get(code,{}).get("basis","待核实"),
                  "最新价_原币":px,"行情来源":quote_source,"行情原始时间":quote_stamp,
                  "A股口径总市值_亿元":cap,"市值来源":a_row.get("_cap_source",""),"市值日期":a_row.get("_cap_date",""),
                  "三年平均ROE_pct":roe3,"最近年ROE_pct":roes[-1],
@@ -743,7 +818,7 @@ def demo_data(years,hist):
 
 def args_parser():
     p=argparse.ArgumentParser(description="HIS动态价值选股池：A股初筛及指定A/H同发行人比较")
-    p.add_argument("--universe",choices=["seed","all"],default="all",help="预设36家公司或全A股")
+    p.add_argument("--universe",choices=["seed","all"],default="seed",help="传统行业白名单（默认）；all仅供旧版兼容，不用于V5云端发布")
     p.add_argument("--max-pe",type=float,default=15)
     p.add_argument("--min-yield",type=float,default=4,help="税前百分数")
     p.add_argument("--max-debt",type=float,default=50,help="百分数")
@@ -758,6 +833,7 @@ def args_parser():
     p.add_argument("--hkd-cny",type=float,default=None,help="每港元折合人民币，可手工覆盖")
     p.add_argument("--include-local",action="store_true",help="允许非央企进入人工审核后的研究池")
     p.add_argument("--cache-hours",type=float,default=0,help="默认每次重新抓取；可开启本地缓存")
+    p.add_argument("--refresh-financials",action="store_true",help="忽略财务缓存，强制更新")
     p.add_argument("--previous",type=Path,help="Previous published snapshot; public data only")
     p.add_argument("--review",type=Path,help="人工审核CSV，格式由程序输出")
     p.add_argument("--out",type=Path,default=Path("his_output"))
@@ -891,7 +967,7 @@ def timed_detail(name, seconds, **kwargs):
         job.join(timeout=1)
         if job.is_alive(): job.kill(); job.join(timeout=1)
 
-def add_detail(df, years, today, sources, demo=False, previous=None):
+def add_detail(df, years, today, sources, demo=False, previous=None, focus=False):
     numeric=["机构完整样本数","机构中位EPS","机构最低EPS均值","机构最高EPS均值","机构分歧度_pct","A股TTM每股分红_CNY"]
     strings=["机构明细_JSON","机构预测来源","TTM分红明细_JSON","TTM来源","机构明细更新日","TTM明细更新日"]
     for c in numeric: df[c]=NAN
@@ -911,7 +987,7 @@ def add_detail(df, years, today, sources, demo=False, previous=None):
         ]:
             d=parse_day(p.get(dk))
             age=(today-d).days if d else 999
-            if valid_period and 0<=age<=7:
+            if valid_period and 0<=age<=(14 if focus and kind=="forecast" else 7):
                 mask=df["A股代码"]==code
                 for key in keys:
                     if key in numeric: df.loc[mask,key]=num(p.get(key))
@@ -924,14 +1000,14 @@ def add_detail(df, years, today, sources, demo=False, previous=None):
     # Keep the original watchlist as a lower-priority detail universe.
     original={x[0] for x in SEED}
     codes=list(dict.fromkeys(ranked.loc[acceptable | ranked["A股代码"].isin(original),"A股代码"]))
-    codes=[c for c in codes if c in original or detail_date.get(c,999)>0]
+    codes=[c for c in codes if (not focus and c in original) or detail_date.get(c,999)>=(2 if focus else 1)]
     # Prefer full-market preliminary candidates, rotate older/missing detail first.
     eligible=set(ranked.loc[acceptable,"A股代码"])
-    codes.sort(key=lambda c:(c not in eligible,-detail_date.get(c,999)))
-    end=time.monotonic()+180
+    codes.sort(key=lambda c:(-detail_date.get(c,999),c not in eligible) if focus else (c not in eligible,-detail_date.get(c,999)))
+    end=time.monotonic()+(60 if focus else 180)
     failures={"forecast":0,"dividend":0}
     attempts=0
-    for code in codes[:18]:
+    for code in codes[:(5 if focus else 18)]:
         if time.monotonic()>=end: break
         mask=df["A股代码"]==code
         for kind in ["forecast","dividend"]:
@@ -1031,7 +1107,9 @@ def main():
     args.out.mkdir(parents=True,exist_ok=True)
     sources=[]
     previous=previous_data(args.previous)
-    market_scan={"requested":args.universe,"universe_source":"预设研究名单","exchange_listing_count":0}
+    market_scan={"requested":"moat" if args.universe=="seed" else "all","universe_source":"传统龙头研究白名单","exchange_listing_count":0,
+                 "whitelist_codes":[c for c,*_ in SEED],"whitelist_h_codes":[hk for _,hk,*_ in SEED if hk]}
+    financial_ages={}
     ah_meta={"pure_hk_covered":False,"pairs":{}}
     universe_names={}
     pair_map=None
@@ -1041,6 +1119,8 @@ def main():
     else:
         import akshare as ak
         ld=Loader(ak,args.out/"cache",args.cache_hours)
+        ld.focus=args.universe=="seed"
+        ld.force_financial=args.refresh_financials
         a,h=load_quotes(ld,args.universe,today)
         try:
             f=ld.fetch("stock_profit_forecast_em")
@@ -1069,19 +1149,23 @@ def main():
         debt=optional("资产负债表", lambda: records(ld.fetch("stock_zcfz_em",date=bp)))
         fx,fx_source=load_fx(ld,args.hkd_cny)
         sources=ld.sources
-        market_cap_enrich(a,today,sources,forecasts)
+        financial_ages=ld.financial_ages
+        if args.universe=="all":market_cap_enrich(a,today,sources,forecasts)
         if args.universe=="all":
             universe_names,market_scan=listed_universe(a,previous,today,sources)
             pair_map,ah_meta=ah_pairs(a,h,universe_names,previous,today,sources)
     if not universe_names:
         market_scan.update(universe_a=len(SEED),quoted_a=sum(c in a for c,*_ in SEED))
+        market_scan["quote_coverage_pct"]=round(market_scan["quoted_a"]*100/max(1,len(SEED)),2)
+        market_scan["universe_h"]=sum(bool(hk) for _,hk,*_ in SEED)
+        market_scan["quoted_h"]=sum(hk in h for _,hk,*_ in SEED if hk)
     sector_series=industry_data(today,previous,sources,demo=args.demo)
     df=build_rows(args,years,historical_years,a,h,forecasts,annual,dividends,debt,fx,fx_source,reviews,stamp,bp,args.demo,
                   universe_names=universe_names,pair_map=pair_map)
     if args.demo:
         df=df[df["A股代码"].isin(a)].copy()
         df["名称"] = df["A股代码"].map({c:f"虚构测试公司{i+1}" for i,c in enumerate(a)})
-    df=add_detail(df,years,today,sources,demo=args.demo,previous=previous)
+    df=add_detail(df,years,today,sources,demo=args.demo,previous=previous,focus=args.universe=="seed")
     df=append_scenarios(df,historical_years,args)
     df["自动池层级"]=df["筛选状态"].map({
         "重点研究（理想财务阈值）":"候选池","研究池（最低财务阈值）":"候选池",
@@ -1122,12 +1206,14 @@ def main():
     if not review_file.exists():
         template.to_csv(review_file,index=False,encoding="utf-8-sig")
     meta={"mode":"synthetic demo" if args.demo else "live API fetch","generated":stamp,
-          "engine_version":"4.0","industry_series":sector_series,"market_scan":market_scan,"ah_mapping":ah_meta,"quote_coverage":{"A":len(a),"H":len(h)},
+          "engine_version":"5.0","financial_refresh":list(financial_ages.values()),"industry_series":sector_series,"market_scan":market_scan,"ah_mapping":ah_meta,"quote_coverage":{"A":len(a),"H":len(h)},
           "scenario_model":"2.0: sector haircut + historical EPS cap + payout haircut + deep stress; not a profit floor",
           "forecast_years":years,"historical_years":historical_years,"balance_period":bp,
           "fx_source":fx_source,"fx_hkd_cny":fx if valid(fx) else None,
           "params":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},"sources":sources,
-          "limitations":["新增市值与三年ROE等筛选由浏览器本地设置；公开默认历史仍采用原V3财务规则。",
+          "limitations":["V5默认仅扫描传统龙头白名单，不自动发现名单外公司；初始行业与护城河标签为研究假设，非已经验证的定价权。",
+                         "每次更新白名单报价；盈利预测缓存72小时，负债率168小时，年报及历史分红336小时。缓存时间不代表财报发布日期。冷启动仍需批量下载财务表。",
+                         "新增市值与三年ROE等筛选由浏览器本地设置；公开默认历史仍采用原V3财务规则。",
                          "A/H市值采用同发行人A股总市值口径，非两地市值相加；字段缺失不估造。年报PB基于最近完整年度每股净资产，并非实时PB。",
                          "行业雷达首版自动油价与上市公司年度财务趋势，不把价格走势当作行业全面景气结论。",
                          "年报EPS与经营现金流采用每股口径，股本变化可影响比值。",
