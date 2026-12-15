@@ -2,6 +2,12 @@ name: HIS Radar - Publish and Update
 
 on:
   workflow_dispatch:
+    inputs:
+      refresh_financials:
+        description: Force refresh all financial tables (slower)
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [main]
     paths:
@@ -31,13 +37,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Restore financial table cache (public whitelist data)
+        uses: actions/cache@v4
+        with:
+          path: fetch/cache
+          key: his-v5-finance-${{ hashFiles('his_screener.py','requirements.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            his-v5-finance-${{ hashFiles('his_screener.py','requirements.txt') }}-
       - name: Restore prior scan state (public data only)
         uses: actions/cache@v4
         with:
           path: _his_state/previous.json
-          key: his-v3-state-${{ github.run_id }}-${{ github.run_attempt }}
+          key: his-v5-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            his-v3-state-
+            his-v5-state-
       - name: Prepare snapshot publisher
         run: |
           cat > _publish_his.py <<'PY'
@@ -105,7 +118,7 @@ jobs:
               url="https://"+owner.lower()+".github.io/"+quote(name)+"/snapshot.json"
               public={}
               try:
-                  req=urllib.request.Request(url,headers={"User-Agent":"HIS-Radar/4.0","Accept":"application/json"})
+                  req=urllib.request.Request(url,headers={"User-Agent":"HIS-Radar/5.0","Accept":"application/json"})
                   with urllib.request.urlopen(req,timeout=15) as r:
                       raw=r.read(MAX_BYTES+1)
                   if len(raw)<=MAX_BYTES:
@@ -126,32 +139,45 @@ jobs:
               return {"universe":len(a),"quoted":sum(positive(r.get("最新价_原币")) for r in a),
                       "complete":sum(r.get("自动池层级") in ("候选池","估值复核","不达标") and positive(r.get("最新价_原币")) for r in a)}
 
+          WHITELIST = set(['A:000983', 'A:003816', 'A:600011', 'A:600018', 'A:600025', 'A:600026', 'A:600027', 'A:600028', 'A:600050', 'A:600188', 'A:600350', 'A:600362', 'A:600377', 'A:600795', 'A:600886', 'A:600900', 'A:600938', 'A:600941', 'A:601006', 'A:601088', 'A:601225', 'A:601298', 'A:601600', 'A:601728', 'A:601816', 'A:601857', 'A:601872', 'A:601898', 'A:601899', 'A:601919', 'A:601985', 'H:00177', 'H:00358', 'H:00386', 'H:00728', 'H:00857', 'H:00883', 'H:00902', 'H:00941', 'H:01071', 'H:01088', 'H:01138', 'H:01171', 'H:01816', 'H:01898', 'H:01919', 'H:02600', 'H:02899', 'H:06198'])
+
           def version3(d):
-              return d.get("meta",{}).get("engine_version") in ("3.0","4.0") and d.get("meta",{}).get("market_scan",{}).get("requested")=="all"
+              return d.get("meta",{}).get("engine_version")=="5.0" and d.get("meta",{}).get("market_scan",{}).get("requested")=="moat"
+
+          def focus_fallback(d):
+              if not usable(d): return {}
+              if version3(d) and set(key(r) for r in d["rows"])==WHITELIST: return d
+              rows=[r for r in d["rows"] if key(r) in WHITELIST]
+              if not rows: return {}
+              # Previous prices/financial rows keep their real original snapshot date.
+              meta={**d["meta"],"market_scan":{"requested":"legacy","universe_source":"旧快照白名单子集","universe_a":31,"quoted_a":sum(r.get("市场")=="A" and positive(r.get("最新价_原币")) for r in rows)}}
+              return {"rows":rows,"meta":meta,"history":{"ready":False,"message":"旧版快照仅保留白名单数据；等待V5有效基线","events":[],"scans":[],"pending":[]}}
 
           def quality(candidate,old):
               if not usable(candidate): return False,"本次未取得可用真实行情快照"
-              if not version3(candidate) or candidate["meta"].get("engine_version")!="4.0": return False,"本次不是V4全市场扫描"
+              if not version3(candidate): return False,"本次不是V5传统龙头白名单扫描"
+              if set(key(r) for r in candidate["rows"])!=WHITELIST:
+                  return False,"白名单证券覆盖或代码不一致"
               c=metrics(candidate)
-              listing=candidate["meta"].get("market_scan",{}).get("exchange_listing_count",0)
-              # Thresholds are conservative operational guards, NOT the official listed-security count.
-              if c["quoted"]<1000 or c["quoted"]<0.65*c["universe"]:
-                  return False,"A股报价覆盖不足，禁止用局部结果替换正常全市场快照"
-              if c["complete"]<20: return False,"必要财务字段的有效覆盖不足"
-              if isinstance(listing,(int,float)) and listing>=3000 and c["quoted"]<0.65*listing:
-                  return False,"报价相对交易所名单覆盖不足"
-              if usable(old) and version3(old) and old.get("history",{}).get("ready"):
+              h=[r for r in candidate["rows"] if r.get("市场")=="H"]
+              if c["quoted"]<.80*c["universe"]:
+                  return False,"A股报价覆盖不足80%，保留上一份可用快照"
+              if h and sum(positive(r.get("最新价_原币")) for r in h)<.60*len(h):
+                  return False,"H股报价覆盖不足60%，保留上一份可用快照"
+              if c["complete"]<max(5, .20*c["universe"]):
+                  return False,"必要财务字段覆盖不足"
+              if usable(old) and version3(old) and old.get("history",{}).get("ready") and set(key(r) for r in old["rows"])==WHITELIST:
                   p=metrics(old)
-                  if c["universe"]<0.75*p["universe"] or c["quoted"]<0.75*p["quoted"] or c["complete"]<0.60*p["complete"]:
-                      return False,"覆盖量较上次有效扫描明显下降，保留原快照"
-              return True,"全市场扫描及覆盖检查通过"
+                  if c["complete"]<.60*p["complete"]:
+                      return False,"财务覆盖量较上次明显下降，保留原快照"
+              return True,"传统龙头白名单扫描及覆盖检查通过"
 
           PARAMS=("max_pe","min_yield","max_debt","haircut","stress_yield","min_reports","min_cash_cover",
                   "max_eps_drop","payout_cap","tax_a","tax_h","include_local")
           def signature(d):
               m=d.get("meta",{})
               p=m.get("params",{})
-              return json.dumps({"version":"3.0","years":m.get("forecast_years"),"history":m.get("historical_years"),
+              return json.dumps({"version":"5.0","whitelist":sorted(WHITELIST),"years":m.get("forecast_years"),"history":m.get("historical_years"),
                                  "params":{k:p.get(k) for k in PARAMS}},ensure_ascii=False,sort_keys=True)
 
           def layer(r):
@@ -182,8 +208,8 @@ jobs:
               comparable=bool(previous.get("ready") and previous.get("signature")==sig and isinstance(previous.get("states"),dict))
               old_states=previous.get("states",{}) if comparable else {}
               states={k:dict(v) for k,v in old_states.items() if isinstance(v,dict)}
-              old_events=previous.get("events",[]) if isinstance(previous.get("events"),list) else []
-              old_scans=previous.get("scans",[]) if isinstance(previous.get("scans"),list) else []
+              old_events=previous.get("events",[]) if comparable and isinstance(previous.get("events"),list) else []
+              old_scans=previous.get("scans",[]) if comparable and isinstance(previous.get("scans"),list) else []
               events=[]
               current={key(r):r for r in candidate["rows"]}
               def add(k,kind,p,c,reason):
@@ -236,7 +262,7 @@ jobs:
                    "missing":sum(layer(r)=="缺数据" for r in current.values()),"pending":len(pending)}
               # 90 snapshots and up to 3000 events; retain last confirmed state per security.
               return {"ready":True,"signature":sig,"baseline_date":previous.get("baseline_date",stamp) if comparable else stamp,
-                      "message":"本次与上次有效快照比较" if comparable else "首次全市场有效快照或筛选口径变更：建立基线，不将现有候选误报为新增",
+                      "message":"本次与上次有效快照比较" if comparable else "首次白名单有效快照或筛选口径变更：建立基线，不将现有候选误报为新增",
                       "current":run,"states":states,"pending":pending,
                       "events":(events+old_events)[:3000],"scans":([run]+old_scans)[:90]}
 
@@ -259,7 +285,7 @@ jobs:
           '''+s[end:]
               if 'fetch("./snapshot.json?ts="' not in s: raise RuntimeError("HTML snapshot transform missing")
               (site/"index.html").write_text(s,encoding="utf-8")
-              old=read_file(Path("previous.json"))
+              old=focus_fallback(read_file(Path("previous.json")))
               candidate={}
               if os.environ.get("FETCH_OK")=="true":
                   try:
@@ -275,17 +301,17 @@ jobs:
                   snap["history"]=history(old,snap)
               elif usable(old):
                   snap=old
-              elif usable(candidate):
+              elif usable(candidate) and version3(candidate) and set(key(r) for r in candidate["rows"])==WHITELIST:
                   snap=candidate
-                  snap["history"]={"ready":False,"message":"本次覆盖不足，未建立全市场比较基线","events":[],"scans":[],"pending":[]}
+                  snap["history"]={"ready":False,"message":"本次覆盖不足，未建立白名单比较基线","events":[],"scans":[],"pending":[]}
               else:
                   snap={"rows":[],"meta":{},"history":{"ready":False,"message":"暂无可用真实行情数据","events":[],"scans":[],"pending":[]}}
               for r in snap.get("rows",[]):
                   r.pop("人工备注",None)
                   r.pop("人工行业审查",None)
-              snap["state"]={"universe":"all" if version3(snap) else "seed","running":False,"logs":[]}
+              snap["state"]={"universe":"moat","running":False,"logs":[]}
               snap["publication"]={"checked_at":now,"ok":ok,"message":why,
-                                   "retained_previous":bool(not ok and usable(old)),"requested_universe":"all"}
+                                   "retained_previous":bool(not ok and usable(old)),"requested_universe":"moat"}
               raw=json.dumps(snap,ensure_ascii=False,allow_nan=False)
               if len(raw.encode("utf-8"))>MAX_BYTES:
                   raise RuntimeError("Snapshot exceeds publication safety limit")
@@ -294,7 +320,7 @@ jobs:
                   state_file.write_text(raw,encoding="utf-8")
               (site/"robots.txt").write_text("User-agent: *\nDisallow: /\n",encoding="utf-8")
               print("PUBLICATION:",why,"; rows",len(snap["rows"]),flush=True)
-              print("HISTORY:",snap.get("history",{}).get("message","尚未建立V3基线"),flush=True)
+              print("HISTORY:",snap.get("history",{}).get("message","尚未建立V5基线"),flush=True)
               print("SCAN METRICS:",json.dumps(metrics(snap),ensure_ascii=False),flush=True)
 
           if os.environ.get("HIS_PHASE")=="previous":
@@ -303,13 +329,17 @@ jobs:
               build()
           PY
           HIS_PHASE=previous python _publish_his.py
-      - name: Fetch public market data - all A shares
+      - name: Fetch whitelist quotes and refresh expired financial data
         id: fetch
         continue-on-error: true
-        timeout-minutes: 27
+        timeout-minutes: 24
+        env:
+          FORCE_FINANCE: ${{ inputs.refresh_financials }}
         run: |
           python -m pip install -r requirements.txt
-          timeout 25m python his_screener.py --universe all --previous previous.json --out fetch
+          extra=()
+          if [ "$FORCE_FINANCE" = "true" ]; then extra+=(--refresh-financials); fi
+          timeout 21m python his_screener.py --universe seed --previous previous.json --out fetch "${extra[@]}"
       - name: Build website and validate market coverage
         env:
           FETCH_OK: ${{ steps.fetch.outcome == 'success' }}
