@@ -9,7 +9,8 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
 UNIVERSE = [{'code': '601088', 'name': '中国神华', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '601898', 'name': '中煤能源', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '601225', 'name': '陕西煤业', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '600188', 'name': '兖矿能源', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '000983', 'name': '山西焦煤', 'sector': '煤炭', 'moat': '周期竞争优势', 'basis': '资源储量、开采成本、规模和长协；煤价由市场及政策共同决定'}, {'code': '601857', 'name': '中国石油', 'sector': '油气', 'moat': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, {'code': '600938', 'name': '中国海油', 'sector': '油气', 'moat': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, {'code': '600028', 'name': '中国石化', 'sector': '油气', 'moat': '周期竞争优势', 'basis': '资源权益、储量、低成本或一体化；国际油价不可由单一企业决定'}, {'code': '601919', 'name': '中远海控', 'sector': '集运', 'moat': '周期竞争优势', 'basis': '航线网络、规模、联盟与成本；运价由供需及运力周期决定'}, {'code': '600026', 'name': '中远海能', 'sector': '油运', 'moat': '周期竞争优势', 'basis': '船队规模、客户与航线；运价高度周期性'}, {'code': '601872', 'name': '招商轮船', 'sector': '油运/干散货', 'moat': '周期竞争优势', 'basis': '船队、运营和客户规模；运价高度周期性'}, {'code': '600941', 'name': '中国移动', 'sector': '通信', 'moat': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, {'code': '601728', 'name': '中国电信', 'sector': '通信', 'moat': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, {'code': '600050', 'name': '中国联通', 'sector': '通信', 'moat': '结构性壁垒', 'basis': '频谱许可、全国通信网络和规模；资费竞争与监管约束'}, {'code': '600900', 'name': '长江电力', 'sector': '水电', 'moat': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, {'code': '600025', 'name': '华能水电', 'sector': '水电', 'moat': '结构性壁垒', 'basis': '流域资源、工程及调度壁垒；来水、电价与债务风险'}, {'code': '600886', 'name': '国投电力', 'sector': '电力', 'moat': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, {'code': '600795', 'name': '国电电力', 'sector': '电力', 'moat': '结构性壁垒', 'basis': '电源布局、资产规模、项目获取；电价和燃料成本约束'}, {'code': '601985', 'name': '中国核电', 'sector': '核电', 'moat': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, {'code': '003816', 'name': '中国广核', 'sector': '核电', 'moat': '结构性壁垒', 'basis': '核安全许可、技术运营经验及重资产门槛；电价、建设与监管风险'}, {'code': '600011', 'name': '华能国际', 'sector': '火电', 'moat': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, {'code': '600027', 'name': '华电国际', 'sector': '火电', 'moat': '结构性壁垒', 'basis': '电源布局、规模及存量资产；煤价、电价及容量机制风险'}, {'code': '601600', 'name': '中国铝业', 'sector': '有色金属', 'moat': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, {'code': '600362', 'name': '江西铜业', 'sector': '有色金属', 'moat': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, {'code': '601899', 'name': '紫金矿业', 'sector': '有色金属', 'moat': '周期竞争优势', 'basis': '矿产资源、成本和规模；商品价格由全球市场决定'}, {'code': '601006', 'name': '大秦铁路', 'sector': '铁路', 'moat': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, {'code': '601816', 'name': '京沪高铁', 'sector': '铁路', 'moat': '结构性壁垒', 'basis': '路网、区位、重资产和特许经营；运价政策与替代风险'}, {'code': '601298', 'name': '青岛港', 'sector': '港口', 'moat': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, {'code': '600018', 'name': '上港集团', 'sector': '港口', 'moat': '结构性壁垒', 'basis': '稀缺岸线、区位、集疏运网络；吞吐量及费率约束'}, {'code': '600377', 'name': '宁沪高速', 'sector': '高速公路', 'moat': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}, {'code': '600350', 'name': '山东高速', 'sector': '高速公路', 'moat': '结构性壁垒', 'basis': '通道区位、收费权和路网；收费期限、政策与车流风险'}]
-CODES={x["code"]:x for x in UNIVERSE}
+SEED=[dict(x) for x in UNIVERSE]
+CODES={x['code']:x for x in UNIVERSE}
 TODAY=dt.datetime.now(ZoneInfo("Asia/Shanghai")).date()
 NOW=dt.datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
 FY=TODAY.year-(1 if TODAY.month>=5 else 2)
@@ -38,7 +39,17 @@ def quantile(xs,q):
     a=sorted(xs);i=(len(a)-1)*q;j=int(i)
     return a[j]+(a[min(j+1,len(a)-1)]-a[j])*(i-j)
 def fmt(x,d=2):return f"{x:.{d}f}" if good(x) else "缺数据"
-def symbol(c):return ("sh" if c.startswith("6") else "sz")+c
+def symbol(c):
+    return ("sh" if c.startswith("6") else "bj" if c.startswith(("4","8","92")) else "sz")+c
+def ashare(c):return bool(re.fullmatch(r"(?:60[0135]|68[89]|00[0123]|30[01]|43[0-9]|83[0-9]|87[0-9]|88[0-9]|92[0-9])\d{3}",str(c)))
+def code6(v):
+    s=re.sub(r"\.0$","",str(v or "").strip()).zfill(6)
+    return s if ashare(s) else None
+def set_universe(items):
+    global UNIVERSE,CODES
+    UNIVERSE=items
+    CODES={x["code"]:x for x in items}
+
 def save(path,obj):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_suffix(".tmp")
@@ -55,32 +66,41 @@ def http(url,params=None,referer=None,timeout=8):
         b=r.read(8_000_001)
         if len(b)>8_000_000:raise ValueError("响应过大")
         return b
-def parse_quotes(raw):
+def parse_quotes(raw,allowed=None):
+    allowed=set(CODES) if allowed is None else set(allowed)
     result={}
-    for sym,body in re.findall(r'v_((?:sh|sz)\d{6})="([^"]*)"',raw):
+    for sym,body in re.findall(r'v_((?:sh|sz|bj)\d{6})="([^"]*)"',raw):
         f=body.split("~");c=sym[2:]
-        if c not in CODES or sym!=symbol(c) or len(f)<31 or f[2]!=c:continue
+        if c not in allowed or sym!=symbol(c) or len(f)<47 or f[2]!=c:continue
         p=n(f[3]);d=date(f[30][:4]+"-"+f[30][4:6]+"-"+f[30][6:8])
         if not positive(p) or not d or not 0<=(TODAY-d).days<=10:continue
-        cap=n(f[45]) if len(f)>45 else None;flt=n(f[44]) if len(f)>44 else None
+        cap=n(f[45]);flt=n(f[44])
         if not (positive(cap) and good(flt) and 0<=flt<=cap*1.01 and 1e6<=cap*1e8/p<=1e12):cap=None
-        result[c]={"price":p,"cap":cap,"date":d.isoformat(),"time":f[30],"source":"腾讯财经公开A股报价"}
+        result[c]={"price":p,"cap":cap,"name":f[1],"date":d.isoformat(),"time":f[30],"pe_feed":n(f[39]),"pb_feed":n(f[46]),"source":"腾讯财经A股公开报价"}
     return result
-def quotes():
-    a={}
-    try:a=parse_quotes(http("https://qt.gtimg.cn/q="+",".join(map(symbol,CODES)),referer="https://gu.qq.com/").decode("gb18030",errors="replace"))
-    except Exception as e:print("Tencent quote unavailable:",str(e)[:180],flush=True)
-    missing=[c for c in CODES if c not in a]
-    if missing:
-        try:
-            raw=http("https://hq.sinajs.cn/list="+",".join(map(symbol,missing)),referer="https://finance.sina.com.cn/").decode("gb18030",errors="replace")
-            for sym,body in re.findall(r'var hq_str_((?:sh|sz)\d{6})="([^"]*)"',raw):
-                c=sym[2:];f=body.split(",")
-                if c not in missing or len(f)<32:continue
-                p=n(f[3]);d=date(f[30])
-                if positive(p) and d and 0<=(TODAY-d).days<=10:
-                    a[c]={"price":p,"cap":None,"date":d.isoformat(),"time":f[31],"source":"新浪A股备用报价（无市值）"}
-        except Exception as e:print("Sina quote unavailable:",str(e)[:180],flush=True)
+def quotes(codes=None,backup=True):
+    wanted=list(dict.fromkeys(codes or CODES));a={}
+    deadline=time.monotonic()+55
+    for i in range(0,len(wanted),65):
+        if time.monotonic()>deadline:break
+        block=wanted[i:i+65]
+        try:a.update(parse_quotes(http("https://qt.gtimg.cn/q="+",".join(map(symbol,block)),referer="https://gu.qq.com/",timeout=7).decode("gb18030",errors="replace"),block))
+        except Exception as e:
+            print("Tencent batch unavailable:",str(e)[:150],flush=True)
+            if i>=65:break
+    missing=[c for c in wanted if c not in a]
+    if backup and missing:
+        for i in range(0,len(missing),65):
+            block=missing[i:i+65]
+            try:
+                raw=http("https://hq.sinajs.cn/list="+",".join(map(symbol,block)),referer="https://finance.sina.com.cn/",timeout=7).decode("gb18030",errors="replace")
+                for sym,body in re.findall(r'var hq_str_((?:sh|sz|bj)\d{6})="([^"]*)"',raw):
+                    c=sym[2:];f=body.split(",")
+                    if c not in block or sym!=symbol(c) or len(f)<32:continue
+                    p=n(f[3]);d=date(f[30])
+                    if positive(p) and d and 0<=(TODAY-d).days<=10:a[c]={"price":p,"cap":None,"name":f[0],"date":d.isoformat(),"time":f[31],"source":"新浪备用报价（无市值）"}
+            except Exception as e:
+                print("Sina batch unavailable:",str(e)[:150],flush=True);break
     return a
 # Targeted F10 public-data requests; no whole-market quote pagination.
 def emrows(code,kind):
@@ -165,7 +185,9 @@ def refresh_finance(state):
     for c in CODES:
         for kind in ("reports","cash","div"):
             jobs.append((c,kind))
-    jobs.sort(key=lambda j: str(fund.get(j[0],{}).get(j[1]+"_date") or ""))
+    jobs.sort(key=lambda j: (str(fund.get(j[0],{}).get(j[1]+"_date") or ""), j[1]=="cash"))
+    # Do not repeatedly call endpoints that already succeeded today.
+    jobs=[j for j in jobs if fund.get(j[0],{}).get(j[1]+"_date")!=TODAY.isoformat()]
     # Small batches; stop attempting a provider after repeated failures, retain prior snapshot.
     failed=0;deadline=time.monotonic()+420
     def get(j):
@@ -195,7 +217,9 @@ def refresh_finance(state):
     print("FIN coverage",sum(bool(fund.get(c,{}).get("reports")) for c in CODES),"/31",flush=True)
 def weekly_history_child(statepath,output):
     import baostock as bs
-    old=load(statepath,{}).get("history",{})
+    ss=load(statepath,{})
+    set_universe(ss.get("universe",SEED))
+    old=ss.get("history",{})
     result={}
     login=bs.login()
     if str(login.error_code)!="0":raise RuntimeError("BaoStock 登录失败")
@@ -223,8 +247,9 @@ def weekly_history_child(statepath,output):
                 save(output,result)
             except Exception as e:print("HISTORY",c,str(e)[:140],flush=True)
     finally:bs.logout()
-def forecast_child(output):
+def forecast_child(output,statepath=None):
     import akshare as ak
+    if statepath:set_universe(load(statepath,{}).get("universe",SEED))
     df=ak.stock_profit_forecast_em()
     years=list(range(TODAY.year,TODAY.year+3))
     cols={}
@@ -369,20 +394,24 @@ def lamp(title, checks, notes=None):
 def check(name,v,level,rule):
     return {"name":name,"value":v,"level":level,"rule":rule}
 def pct_change(a,b):return (a/b-1)*100 if good(a) and positive(b) else None
-def valuation_rank(hist,metric,profit):
-    pts=hist.get("points",[])
+def valuation_rank(hist,metric,profit,current=None,current_date=None):
     col=1 if metric=="PE" else 2
-    dated=[x for x in pts if len(x)>=4 and date(x[0]) and 0<=age(x[0])<=365*5+15 and good(x[col])]
-    if not dated:return {"metric":metric,"rank":None,"date":None,"count":0,"value":None,"level":"red" if good(profit) and profit<0 else "gray"}
-    last=dated[-1]
-    # compare positive observations only; negative PE is not a cheap stock.
-    eligible=[x[col] for x in dated[:-1] if x[col]>0]
-    span=(date(last[0])-date(dated[0][0])).days
-    value=last[col];rank=None
-    if age(last[0])<=21 and span>=365*4.5 and len(eligible)>=200 and value>0:
-        rank=100*(sum(x<value for x in eligible)+.5*sum(x==value for x in eligible))/len(eligible)
-    level="red" if (good(profit) and profit<0) or (metric=="PE" and value<=0 and age(last[0])<=21) else test_high(rank,40,75)
-    return {"metric":metric,"rank":rank,"date":last[0],"count":len(eligible),"value":value,"span_days":span,"level":level}
+    dated=sorted([x for x in hist.get("points",[]) if len(x)>=4 and date(x[0]) and 0<=age(x[0])<=365*5+15 and good(x[col])],key=lambda x:x[0])
+    last=dated[-1] if dated else None
+    positive_pts=[[x[0],x[col]] for x in dated if x[col]>0]
+    vals=[x[1] for x in positive_pts]
+    span=(date(dated[-1][0])-date(dated[0][0])).days if len(dated)>1 else 0
+    # Current estimates are compared against actual historical ratios, with time/source disclosed.
+    live=good(current) and current_date and 0<=age(current_date)<=10
+    value=current if live else last[col] if last else None
+    asof=current_date if live else last[0] if last else None
+    rank=None
+    if last and positive(value) and 0<=age(last[0])<=21 and span>=365*4.5 and len(vals)>=200 and asof and 0<=age(asof)<=21:
+        rank=100*(sum(v<value for v in vals)+.5*sum(v==value for v in vals))/len(vals)
+    invalid=(metric=="PE" and ((good(profit) and profit<=0) or (good(value) and value<=0))) or (metric=="PB" and good(value) and value<=0)
+    return {"metric":metric,"rank":None if invalid else rank,"date":asof,"history_date":last[0] if last else None,"count":len(vals),"value":value,"span_days":span,
+            "level":"red" if invalid else test_high(rank,40,75),"quantiles":{str(k):quantile(vals,k/100) for k in (10,25,50,75,90)},"points":positive_pts,
+            "basis":"当前行情/财报估算" if live else "BaoStock最近样本","invalid":bool(invalid)}
 def scenario_return(roe,pay,k,pb,book,limited):
     if not (good(roe) and good(pay) and positive(pb) and positive(book)):return None
     # cash payout only. No future rerating, no buyback double counting.
@@ -403,7 +432,8 @@ def evaluate(u,state,new_quotes):
     trev,prevrev,_=ttm(reports,"revenue")
     ttm_change=pct_change(tprofit,prevprofit)
     bps=latest.get("book");pb=ratio(p,bps);eps_ttm=ratio(tprofit,shares)
-    pe=ratio(p,eps_ttm)
+    pe=ratio(p,eps_ttm) if latest_key and age(latest_key)<=185 else None
+    if not latest_key or age(latest_key)>185:pb=None
     cyc=u["sector"] in CYCLIC
     hist=[]
     for y in range(FY-9,FY+1):
@@ -452,7 +482,7 @@ def evaluate(u,state,new_quotes):
     debt=latest.get("debt") if latest_key and age(latest_key)<=185 else None;g,y=(60,75) if u["sector"] in UTILITY else (50,70)
     lights.append(lamp("财务安全",[check("最近报告期资产负债率%",debt,test_high(debt,g,y),f"≤{g}%绿；≤{y}%黄；更高红")],[f"利息保障倍数（如有）：{fmt(latest.get('interest_cover'))}；资产负债率不是全部偿债能力。"]))
     history_data=state.get("history",{}).get(c,{})
-    valuation_both={k:valuation_rank(history_data,k,tprofit) for k in ("PE","PB")}
+    valuation_both={k:valuation_rank(history_data,k,tprofit,pe if k=="PE" else pb,quote_date) for k in ("PE","PB")}
     vr=valuation_both["PB" if cyc else "PE"]
     lights.append(lamp("历史估值",[check(f"近五年{vr['metric']}分位%",vr["rank"],vr["level"],"≤40%绿；≤75%黄；更高或亏损红")],[f"BaoStock 最近有效交易日 {vr['date'] or '无'}，正值历史样本 {vr['count']}；不足约五年不评级，非当日估值。"]))
     # Models use contiguous complete annual ROE and earnings, current share count, cash payout.
@@ -472,17 +502,20 @@ def evaluate(u,state,new_quotes):
     fe=median(forecast.get("eps",[])) if 0<=age(forecast.get("date"))<=21 and forecast.get("years")==list(range(TODAY.year,TODAY.year+3)) and len(forecast.get("eps",[]))==3 and (forecast.get("reports") or 0)>=3 else None
     normal=median(es) if es else None
     if good(normal) and good(fe):normal=(normal+fe)/2
-    conservative=quantile(es,.25) if es else None
-    if good(conservative):
-        haircut=.7 if cyc else .8
-        bounds=[conservative*haircut if conservative>0 else conservative,normal*haircut if normal>0 else normal]
-        if good(fe):bounds.append(fe*haircut if fe>0 else fe)
-        if good(eps_ttm):bounds.append(eps_ttm*haircut if eps_ttm>0 else eps_ttm)
-        conservative=min(bounds)
+    recent=[ratio(x["profit"],shares) for x in five[-3:]]
+    recent_base=median(recent) if all(good(x) for x in recent) else None
+    conservative=None
+    if good(recent_base) and good(normal):
+        anchors=[recent_base,normal]
+        if good(eps_ttm):anchors.append(eps_ttm)
+        if good(fe):anchors.append(fe)
+        low=min(anchors)
+        conservative=low*(.7 if cyc else .8) if low>0 else low
     upside=quantile(es,.75) if es else None
     if good(upside) and good(normal):upside=max(upside,normal)
+    deep=min([conservative]+es) if es and good(conservative) else None
     scenarios={}
-    for key,e,pa in (("conservative",conservative,cpay),("normal",normal,npay),("upside",upside,min(.85,npay+.05) if good(npay) else None),("stress",conservative*.7 if positive(conservative) else conservative,cpay*.8 if good(cpay) else None)):
+    for key,e,pa in (("conservative",conservative,cpay),("normal",normal,npay),("upside",upside,min(.85,npay+.05) if good(npay) else None),("stress",deep,cpay*.8 if good(cpay) else None)):
         dps=max(0,e)*pa if good(e) and good(pa) else None
         scenarios[key]={"eps":e,"payout":pa*100 if good(pa) else None,"dps":dps,"yield":ratio(dps*100,p) if good(dps) else None,"pe":ratio(p,e)}
     rn=median(ros) if ros else None
@@ -525,7 +558,16 @@ def evaluate(u,state,new_quotes):
     if u["sector"] in CYCLIC:question="供给会否扩张、产品价差收窄？历史低谷利润能否重复出现？"
     elif u["sector"] in UTILITY:question="监管价格、利用小时或收费期限变化，能否抵消资本开支和融资成本？"
     else:question="资费、用户增长和资本开支能否带来持续现金回报？"
-    return {**u,"quote":q,"quote_current":fresh,"price":p,"cap":cap,"pb":pb,"pe":pe,"eps_ttm":eps_ttm,"ttm_profit":tprofit,"ttm_previous":prevprofit,"ttm_revenue":trev,"ttm_revenue_previous":prevrev,"ttm_change":ttm_change,"ttm_date":ttmdate,"roe5":roe5,"latest_period":latest_key or None,"debt":debt,"book":bps,"hist":hist,"lamps":lights,"valuation":vr,"valuation_both":valuation_both,"scenarios":scenarios,"returns":returns,"normal_years":len(ros),"forecast":forecast if good(fe) else None,"status":status,"reasons":reasons,"missing":missing+grays,"risk":reds,"signals":signals,"question":question,"dates":{k:f.get(k+"_date") for k in ("reports","cash","div")}}
+    div_years=three if cyc else [last]
+    dvals=[x["ordinary"] for x in div_years]
+    compare_shares=[ratio(x["profit"],x["eps"]) for x in div_years]+[shares]
+    div_share_change=any(positive(a) and positive(b) and abs(b/a-1)>.15 for a,b in zip(compare_shares,compare_shares[1:]))
+    div_suspect=any(positive(a["ordinary"]) and positive(b["ordinary"]) and b["ordinary"]>2*a["ordinary"] and good(b["payout"]) and b["payout"]>100 and not b["special"] for a,b in zip(div_years,div_years[1:]))
+    div_base=avg(dvals) if all(good(x) for x in dvals) and not any(x["transfer"] for x in div_years) and not div_share_change and not div_suspect else None
+    # No imputation of unobserved dividend payments.
+    recent_items=[x for x in f.get("div",{}).get("items",[]) if date(x.get("ex")) and 0<=age(x["ex"])<365]
+    ttm_dps=sum(x["dps"] for x in recent_items) if recent_items and 0<=age(f.get("div_date"))<=35 and not any(x["transfer"] for x in recent_items) and not div_share_change else None
+    return {**u,"reference_dps":div_base,"reference_years":[x["year"] for x in div_years],"reference_note":"按已实施普通分红估算；所选财年分红缺失或股本不可比则不估算" if div_base is None else "周期行业近三年普通分红均值；其他行业最近完整财年普通分红","reference_yield":ratio(div_base*100,p) if good(div_base) else None,"ttm_dps":ttm_dps,"ttm_yield":ratio(ttm_dps*100,p) if good(ttm_dps) else None,"quote":q,"quote_current":fresh,"price":p,"cap":cap,"pb":pb,"pe":pe,"eps_ttm":eps_ttm,"ttm_profit":tprofit,"ttm_previous":prevprofit,"ttm_revenue":trev,"ttm_revenue_previous":prevrev,"ttm_change":ttm_change,"ttm_date":ttmdate,"roe5":roe5,"latest_period":latest_key or None,"debt":debt,"book":bps,"hist":hist,"lamps":lights,"valuation":vr,"valuation_both":valuation_both,"scenarios":scenarios,"returns":returns,"normal_years":len(ros),"forecast":forecast if good(fe) else None,"status":status,"reasons":reasons,"missing":missing+grays,"risk":reds,"signals":signals,"question":question,"dates":{k:f.get(k+"_date") for k in ("reports","cash","div")}}
 def industry_summary(rows,state):
     items=[]
     for sec in dict.fromkeys(x["sector"] for x in UNIVERSE):
@@ -566,67 +608,352 @@ def demo_state():
             points.append([d.isoformat(),8+(j%40)/5,1+(j%20)/20,p])
         state["history"][c]={"points":points,"fetched":TODAY.isoformat(),"source":"虚构演示"}
     return state
+
+# V6.1 defaults are explicit research assumptions in percentage points, not market facts.
+PREMIUM={"煤炭":4.5,"油气":4.0,"有色金属":4.5,"集运":5.0,"油运":5.0,"油运/干散货":5.0,
+         "水电":2.5,"电力":2.5,"核电":2.5,"火电":2.5,"通信":3.0,"铁路":2.8,"港口":2.8,"高速公路":2.8,
+         "公用事业":2.5,"钢铁":4.5,"化工":4.5,"建材":4.0}
+SW_ALLOWED={"煤炭开采":"煤炭","焦炭":"煤炭","油气开采":"油气","炼化及贸易":"油气","油服工程":"油气",
+            "工业金属":"有色金属","贵金属":"有色金属","小金属":"有色金属","能源金属":"有色金属",
+            "电力":"电力","燃气":"公用事业","通信服务":"通信","航运港口":"集运","铁路公路":"铁路",
+            "普钢":"钢铁","特钢":"钢铁","冶钢原料":"钢铁","化学原料":"化工","水泥":"建材"}
+CYCLIC.update({"钢铁","化工","建材"})
+UTILITY.update({"公用事业"})
+def clean_industry(v):return str(v or "").strip().replace("Ⅱ","").replace("II","").removesuffix("(申万)").removesuffix("（申万）")
+def parse_bond_html(html):
+    # Match the named curve and the actual 10-year column, not table positions.
+    for table in re.findall(r"<table\b[^>]*>(.*?)</table>",html,re.I|re.S):
+        rows=[[plain(x) for x in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>",row,re.I|re.S)] for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>",table,re.I|re.S)]
+        ix=None; candidates=[]
+        for cells in rows:
+            if "10年" in cells and "日期" in cells and "曲线名称" in cells:
+                ix=(cells.index("曲线名称"),cells.index("日期"),cells.index("10年"));continue
+            if not ix or len(cells)<=max(ix):continue
+            name,day,val=(cells[i] for i in ix)
+            if name not in ("中债国债收益率曲线","中债国债收益率曲线(到期)","中债国债收益率曲线（到期）"):continue
+            d=date(day);v=n(val)
+            if d and 0<=age(d)<=20 and good(v) and 0<v<15:
+                candidates.append({"value":v,"date":d.isoformat(),"source":"中国债券信息网·中债国债收益率曲线","url":"https://yield.chinabond.com.cn/cbweb-pbc-web/pbc/historyQuery"})
+        if candidates:return max(candidates,key=lambda x:x["date"])
+    raise ValueError("未识别到带日期的中债国债10年期曲线")
+def update_bond(state):
+    try:
+        raw=http("https://yield.chinabond.com.cn/cbweb-pbc-web/pbc/historyQuery",
+                 {"startDate":(TODAY-dt.timedelta(days=14)).isoformat(),"endDate":TODAY.isoformat(),"gjqx":"0","qxId":"ycqx","locale":"cn_ZH"},timeout=7)
+        for enc in ("utf-8","gb18030"):
+            try:
+                v=parse_bond_html(raw.decode(enc,errors="replace"));break
+            except ValueError:v=None
+        if not v:raise ValueError("曲线表未能可靠解析")
+        if v["date"]>=state.get("bond",{}).get("date",""):state["bond"]=v
+    except Exception as e:print("BOND: retaining previous dated observation:",str(e)[:150],flush=True)
+def membership_child(output,statepath):
+    import akshare as ak
+    state=load(statepath,{})
+    wanted=set(x["code"] for x in state.get("universe",SEED))|set(state.get("pending_add",[]))
+    groups={}
+    # Read the official current classification history and intersect with the active A-share list.
+    # Names/column definitions checked; if unavailable, use the official industry-index membership.
+    try:
+        hist=ak.stock_industry_clf_hist_sw()
+        required={"股票代码","行业代码","计入日期"}
+        if not required.issubset(hist.columns):raise ValueError("申万分类历史字段变更")
+        active=ak.stock_info_a_code_name()
+        if not {"code","name"}.issubset(active.columns):raise ValueError("在市股票列表字段变更")
+        names={code6(x["code"]):str(x["name"]) for x in active.to_dict("records") if code6(x["code"])}
+        if len(names)<4000:raise ValueError("在市股票覆盖异常")
+        current={}
+        for x in hist.to_dict("records"):
+            c=code6(x.get("股票代码"));d=date(x.get("计入日期"));ic=re.sub(r"\.0$","",str(x.get("行业代码","")))
+            if c not in names or not d or d>TODAY or not re.fullmatch(r"\d{6}",ic):continue
+            rank=(d.isoformat(),str(x.get("更新日期","")))
+            if c not in current or rank>current[c][0]:current[c]=(rank,ic[:4])
+        if len(current)<len(names)*.85:raise ValueError("官方分类覆盖不足")
+        by={}
+        for c,(_,g) in current.items():by.setdefault(g,{})[c]=names[c]
+        # Identify exact industry groups from initial approved traditional sectors.
+        sector_prefix={}
+        for u in SEED:
+            if u["code"] in current:
+                g=current[u["code"]][1];sector_prefix.setdefault(g,[]).append(u["sector"])
+        # All groups containing approved seeds are eligible; no automatic technology expansion.
+        for g,sec in sector_prefix.items():
+            unique=list(dict.fromkeys(sec))
+            # Label classification with actual known research sectors, retaining the exact SW code.
+            label="/".join(unique)
+            mapped=unique[0] if len(unique)==1 else "电力" if all(x in UTILITY and x not in {"铁路","港口","高速公路"} for x in unique) else "集运" if any(x in {"集运","油运","油运/干散货","港口"} for x in unique) else "铁路" if any(x in {"铁路","高速公路"} for x in unique) else unique[0]
+            groups["SW"+g]={"name":"申万分类 "+g+" · "+label,"code":"SW"+g,"sector":mapped,"members":by[g],"date":TODAY.isoformat(),"scope":"申万最新分类×在市A股名单","full":True}
+        if len(groups)<5:raise ValueError("初始行业分类覆盖不足")
+        save(output,groups)
+        print("SW full classification groups",len(groups),flush=True)
+        return
+    except Exception as e:print("SW full classification unavailable:",str(e)[:150],flush=True)
+    # Fallback: explicitly identified as index constituent scope, not all listed stocks.
+    try:
+        idx=ak.index_spot_sw(symbol="二级行业")
+        for r in idx.to_dict("records"):
+            name=clean_industry(r.get("指数名称"));code=str(r.get("指数代码","")).split(".")[0]
+            if name not in SW_ALLOWED or not re.fullmatch(r"\d{6}",code):continue
+            try:
+                df=ak.index_component_sw(symbol=code)
+                members={code6(x.get("证券代码")):str(x.get("证券名称","")) for x in df.to_dict("records") if code6(x.get("证券代码"))}
+                if not members or not (set(members)&wanted):continue
+                groups["IDX"+code]={"name":name,"code":code,"sector":SW_ALLOWED[name],"members":members,"date":TODAY.isoformat(),"scope":"申万二级行业指数成分（非全行业）","full":False}
+                save(output,groups)
+            except Exception as e:print("SW component",name,str(e)[:120],flush=True)
+    except Exception as e:print("SW fallback unavailable:",str(e)[:150],flush=True)
+def group_for(code,groups):
+    found=[g for g in groups.values() if code in g.get("members",{}) and 0<=age(g.get("date"))<=45]
+    full=[g for g in found if g.get("full")]
+    a=full or found
+    # Inconsistent duplicate classifications must not produce a made-up ranking.
+    return a[0] if len(a)==1 else None
+def parse_code_input(text):
+    vals=re.split(r"[\s,，、;；]+",str(text or "").strip())
+    return list(dict.fromkeys(v for v in vals if ashare(v)))
+def reconcile_universe(state,add,remove,reset):
+    current=[dict(x) for x in (SEED if reset else state.get("universe",SEED))]
+    rm=set(remove)
+    pending=list(dict.fromkeys(state.get("pending_add",[])+add))
+    if reset:pending=add
+    current=[x for x in current if x["code"] not in rm]
+    cur={x["code"] for x in current};remain=[];groups=state.get("groups",{})
+    for c in pending:
+        if c in cur or c in rm:continue
+        if len(current)>=80:remain.append(c);continue
+        seed=next((x for x in SEED if x["code"]==c),None)
+        g=group_for(c,groups)
+        if seed:current.append(dict(seed));cur.add(c)
+        elif g:
+            sec=g["sector"]
+            # For added shipping-port or railway-road names, retain conservative premium and classify using
+            # the company name only when unambiguous; otherwise disclose the broader industry.
+            name=g["members"][c]
+            if sec=="集运" and "港" in name:sec="港口"
+            if sec=="铁路" and ("高速" in name or "公路" in name):sec="高速公路"
+            current.append({"code":c,"name":name,"sector":sec,"moat":"行业成员 · 待证实护城河","basis":"自动归入已研究的申万行业；规模、成本、经营结构与定价权须分别判断。"});cur.add(c)
+        else:remain.append(c)
+    state["universe"]=current
+    state["pending_add"]=remain[:80]
+    set_universe(current)
+    if remain:print("UNCONFIRMED ADDITIONS",",".join(remain),flush=True)
+def peer_finance_rows(codes,fy):
+    # Targeted requests; avoid downloading annual statements for the whole market.
+    result={}
+    deadline=time.monotonic()+95
+    for i in range(0,len(codes),45):
+        if time.monotonic()>=deadline:break
+        block=codes[i:i+45]
+        filt=f"(REPORTDATE='{fy}-12-31')(SECURITY_CODE in ("+",".join("'"+c+"'" for c in block)+"))"
+        params={"reportName":"RPT_LICO_FN_CPD","columns":"ALL","filter":filt,"pageSize":"100","pageNumber":"1","sortColumns":"UPDATE_DATE,SECURITY_CODE","sortTypes":"-1,-1"}
+        try:
+            d=json.loads(http("https://datacenter-web.eastmoney.com/api/data/v1/get",params,referer="https://data.eastmoney.com/",timeout=8)).get("result")
+            if not isinstance(d,dict) or not isinstance(d.get("data"),list) or int(d.get("pages") or 1)>1:raise ValueError("定向业绩报表结构异常")
+            for x in d["data"]:
+                c=code6(x.get("SECURITY_CODE"));report=date(x.get("REPORTDATE"));notice=date(x.get("NOTICE_DATE") or x.get("UPDATE_DATE"))
+                if c not in block or not report or report.isoformat()!=period(fy) or (notice and notice>TODAY):continue
+                val={"year":fy,"revenue":n(x.get("TOTAL_OPERATE_INCOME")),"profit":n(x.get("PARENT_NETPROFIT")),"roe":n(x.get("WEIGHTAVG_ROE")),"margin":n(x.get("XSMLL")),"eps":n(x.get("BASIC_EPS")),"book":n(x.get("BPS"))}
+                if good(val["revenue"]) and val["revenue"]>=0 and good(val["profit"]):result.setdefault(c,val)
+            if not any(c in result for c in block):raise ValueError("定向查询未返回目标代码")
+        except Exception as e:
+            print("PEER financial",str(e)[:150],flush=True)
+            # A batch failure is not treated as full industry coverage.
+            if i==0:break
+    return result
+def peer_refresh(state):
+    groups=state.get("groups",{})
+    matched=[group_for(c,groups) for c in CODES];matched=[g for g in matched if g]
+    codes=sorted(set(c for g in matched for c in g["members"]))
+    if not codes:return
+    # One bounded batch series per weekly update; daily uses these saved comparisons.
+    q=quotes(codes,backup=False);old=state.setdefault("peer_quotes",{})
+    for c,v in q.items():
+        if v["date"]>=old.get(c,{}).get("date",""):old[c]=v
+    # Save annual financials on a uniform report period; fill only missing/new report-year rows.
+    fin=state.setdefault("peer_fin",{})
+    due=[c for c in codes if fin.get(c,{}).get("year")!=FY or age(fin.get(c,{}).get("fetched"))>28]
+    for c,v in peer_finance_rows(due,FY).items():fin[c]={**v,"fetched":TODAY.isoformat()}
+    # Retain only the selected industries; no personal data in the public cache.
+    state["peer_quotes"]={c:old[c] for c in codes if c in old}
+    state["peer_fin"]={c:fin[c] for c in codes if c in fin}
+    state["peer_attempt"]=TODAY.isoformat()
+    # Additional top-5 details (outside the pool) are fetched gradually, not for every industry member.
+    need=set()
+    for g in matched:
+        ss=sorted((c for c in g["members"] if positive(old.get(c,{}).get("cap")) and 0<=age(old.get(c,{}).get("date"))<=10),key=lambda c:-old[c]["cap"])
+        need.update(ss[:5])
+    need-=set(CODES)
+    details=state.setdefault("peer_details",{})
+    jobs=[]
+    for c in sorted(need):
+        for k in ("reports","div"):
+            if age(details.get(c,{}).get(k+"_date"))>28:jobs.append((c,k))
+    jobs.sort(key=lambda j:(str(details.get(j[0],{}).get(j[1]+"_date") or ""),j[0],j[1]))
+    deadline=time.monotonic()+95
+    fail=0
+    for c,k in jobs[:36]:
+        if time.monotonic()>deadline or fail>=4:break
+        try:
+            data=emrows(c,k)
+            f=details.setdefault(c,{})
+            f[k]=parse_reports(data,k) if k=="reports" else parse_div(data)
+            f[k+"_date"]=TODAY.isoformat()
+            fail=0
+        except Exception as e:
+            fail+=1;print("PEER DETAIL",c,k,str(e)[:110],flush=True)
+    state["peer_details"]={c:v for c,v in details.items() if c in codes}
+def rank_same(rows,c,key):
+    eligible=[x for x in rows if good(x.get(key))]
+    own=next((x for x in eligible if x["code"]==c),None)
+    return {"rank":1+sum(x[key]>own[key] for x in eligible) if own else None,"n":len(eligible),"total":len(rows),"complete":len(eligible)==len(rows)}
+def peer_analysis(r,state,rows):
+    g=group_for(r["code"],state.get("groups",{}))
+    if not g:return {"available":False,"reason":"尚未取得唯一且有效的行业分类，等待完整刷新。"}
+    own=r["code"];fin=state.get("peer_fin",{});quotes_all=state.get("peer_quotes",{})
+    # Weekly cohort uses a common quote date: do not mix newer daily price and prior-week peer prices.
+    dates=[quotes_all.get(c,{}).get("date") for c in g["members"]]
+    dates=[d for d in dates if d and 0<=age(d)<=21]
+    day=max(set(dates),key=lambda d:(dates.count(d),d)) if dates else None
+    allrows=[]
+    for c,name in g["members"].items():
+        q=quotes_all.get(c,{})
+        f=fin.get(c,{})
+        # Core annual financials from the existing same-period company cache can fill gaps.
+        known=state.get("fund",{}).get(c,{}).get("reports",{}).get(period(FY),{})
+        f=f if f.get("year")==FY else {}
+        f={k:f.get(k) if good(f.get(k)) else known.get(k) for k in ("revenue","profit","roe","margin","eps","book")}
+        same_date=q.get("date")==day and day is not None
+        p=q.get("price") if same_date else None;cap=q.get("cap") if same_date else None
+        pe=q.get("pe_feed") if same_date else None;pb=q.get("pb_feed") if same_date else None
+        row={"code":c,"name":name,"cap":cap,"price":p,"pe":pe if positive(pe) else None,"pb":pb if positive(pb) else None,**f}
+        # Annual cash-flow/earnings and dividend for companies already in the research universe.
+        # Additional companies have only verified annual reporting fields; no fabricated ratios.
+        core=rows.get(c,{})
+        a=(core.get("hist") or [{}])[-1]
+        row["roe5"]=core.get("roe5")
+        row["dy"]=ratio(core.get("reference_dps")*100,p) if good(core.get("reference_dps")) else None
+        row["debt"]=core.get("debt");row["ocf_ratio"]=ratio(a.get("ocf"),a.get("profit"))
+        if not core:
+            det=state.get("peer_details",{}).get(c,{})
+            reports=det.get("reports",{})
+            if reports and 0<=age(det.get("reports_date"))<=35:
+                lastdate=max(reports)
+                row["debt"]=reports[lastdate].get("debt") if age(lastdate)<=185 else None
+                row["roe5"]=avg([reports.get(period(y),{}).get("roe") for y in range(FY-4,FY+1)])
+                # Same sector group; the yield shown for a peer is the last FY ordinary cash dividend,
+                # kept distinct from pool 3-year normalized dividends by using one uniform peer measure.
+            if 0<=age(det.get("div_date"))<=35:
+                div=annual_div(det,FY,reports.get(period(FY),{}))
+                row["last_dps"]=div["ordinary"] if not div["transfer"] else None
+        else:
+            row["last_dps"]=a.get("ordinary") if not a.get("transfer") else None
+        row["last_yield"]=ratio(row["last_dps"]*100,p) if good(row.get("last_dps")) else None
+        allrows.append(row)
+    ranks={key:rank_same(allrows,own,key) for key in ("cap","revenue","profit","roe","margin")}
+    sorted_rows=sorted([x for x in allrows if positive(x.get("cap"))],key=lambda x:(-x["cap"],x["code"]))
+    top=sorted_rows[:5]
+    ownrow=next((x for x in allrows if x["code"]==own),None)
+    if ownrow and own not in {x["code"] for x in top}:top.append(ownrow)
+    caprank=ranks["cap"]
+    summary=("同分类样本市值第一。" if caprank["rank"]==1 else f"同分类样本市值第{caprank['rank']}位。" if caprank["rank"] else "尚无可比市值。")
+    if not caprank["complete"]:summary+=" 市值覆盖不完整，不能认定为整个行业排名。"
+    if ranks["profit"]["rank"] is not None:summary+=f" {FY}年归母净利润在有数据样本中第{ranks['profit']['rank']}位。"
+    summary+=" 市值、利润规模不等于市场份额或定价权。"
+    return {"available":True,"name":g["name"],"industry_code":g["code"],"scope":g["scope"],"full":g["full"],"membership_date":g["date"],"quote_date":day,"year":FY,"count":len(allrows),"rank":ranks,"top":top,"summary":summary}
+def candidate(r,bond):
+    y=r.get("reference_yield");target=(bond["value"]+PREMIUM.get(r["sector"],3.5)) if good(bond.get("value")) and 0<=age(bond.get("date"))<=14 else None
+    r["target_yield"]=target
+    r["reference_price"]=ratio(r["reference_dps"]*100,target) if good(r.get("reference_dps")) else None
+    # Valuation reds are price warnings; not business failure.
+    risk=[l["title"] for l in r["lamps"][:4] if l["level"]=="red"]
+    r["business_risks"]=risk
+    if risk:r["status"]="风险关注"
+    elif not r["quote_current"] or any(age(r["dates"].get(k))>35 for k in ("reports","cash","div")) or not all(good(x) for x in (y,target,r.get("cap"),r.get("roe5"),r.get("valuation",{}).get("rank"))) or any(l["level"]=="gray" for l in r["lamps"]):r["status"]="数据待补"
+    elif r["cap"]>=300 and r["roe5"]>=8 and y>=target and r["lamps"][-1]["level"]!="red":r["status"]="估值观察"
+    else:r["status"]="暂不达标"
+    return r
 def main():
-    parser=argparse.ArgumentParser(description="HIS V6 A-share automatic research")
+    parser=argparse.ArgumentParser(description="HIS V6.1 A-share automatic research")
     parser.add_argument("--mode",choices=["auto","daily","fundamentals"],default="auto")
     parser.add_argument("--state",default="state.json")
     parser.add_argument("--out",default="_site")
     parser.add_argument("--demo",action="store_true")
+    parser.add_argument("--add",default="")
+    parser.add_argument("--remove",default="")
+    parser.add_argument("--reset",action="store_true")
     parser.add_argument("--history-child",nargs=2,help=argparse.SUPPRESS)
-    parser.add_argument("--forecast-child",help=argparse.SUPPRESS)
+    parser.add_argument("--forecast-child",nargs=2,help=argparse.SUPPRESS)
+    parser.add_argument("--membership-child",nargs=2,help=argparse.SUPPRESS)
     args=parser.parse_args()
     if args.history_child:return weekly_history_child(*args.history_child)
-    if args.forecast_child:return forecast_child(args.forecast_child)
+    if args.forecast_child:return forecast_child(*args.forecast_child)
+    if args.membership_child:return membership_child(*args.membership_child)
     old=load(args.state,{})
     if old.get("version")!=6 or old.get("demo"):old={"version":6}
     state=demo_state() if args.demo else old
-    new=state["quotes"] if args.demo else quotes()
+    set_universe(state.get("universe",SEED))
+    add=parse_code_input(args.add);remove=parse_code_input(args.remove)
+    # First V6.1 update forces migration; later daily jobs do not install/fetch full history.
     mode=args.mode
-    if mode=="auto":mode="fundamentals" if not state.get("last_fund_attempt") else "daily"
+    if mode=="auto":mode="fundamentals" if not state.get("v61_full_attempt") else "daily"
+    if add or remove or args.reset:mode="fundamentals"
+    state["revision"]=61
+    work=Path(args.out).parent
+    if not args.demo and mode=="fundamentals":
+        state["pending_add"]=list(dict.fromkeys(state.get("pending_add",[])+add))[:80]
+        save(args.state,state)
+        p=work/"membership_update.json";p.unlink(missing_ok=True)
+        # Cache successful classifications for four weeks; retry missing groups on each full update.
+        g=state.get("groups",{})
+        if add or not g or any(group_for(c,g) is None for c in CODES) or age(max((x.get("date","") for x in g.values()),default=""))>28:
+            run_child(["--membership-child",str(p),args.state],180)
+            newg=load(p,{})
+            if newg:
+                if any(x.get("full") for x in newg.values()):state["groups"]=newg
+                else:state.setdefault("groups",{}).update(newg)
+        reconcile_universe(state,add,remove,args.reset)
+        if not UNIVERSE:
+            print("Empty universe prevented; restoring initial research set.")
+            state["universe"]=SEED;set_universe(SEED)
+        save(args.state,state)
+    else:state["universe"]=UNIVERSE
+    new=state["quotes"] if args.demo else quotes()
+    q=state.setdefault("quotes",{})
+    for c,v in new.items():
+        if str(v["date"])>=str(q.get(c,{}).get("date","")):q[c]=v
+    new={c:v for c,v in new.items() if q.get(c)==v}
     if not args.demo:
-        q=state.setdefault("quotes",{})
-        for c,v in new.items():
-            if str(v["date"])>=str(q.get(c,{}).get("date","")):q[c]=v
-        new={c:v for c,v in new.items() if q.get(c)==v}
+        update_bond(state)
         if mode=="fundamentals":
             state["last_fund_attempt"]=TODAY.isoformat()
-            refresh_finance(state)
-            save(args.state,state)
-            p=Path(args.out).parent/"history_update.json"
-            if p.exists():p.unlink()
-            run_child(["--history-child",args.state,str(p)],210)
-            state.setdefault("history",{}).update(load(p,{}))
-            save(args.state,state)
-            p=Path(args.out).parent/"forecast_update.json"
-            if p.exists():p.unlink()
-            run_child(["--forecast-child",str(p)],100)
+            state["v61_full_attempt"]=TODAY.isoformat()
+            refresh_finance(state);save(args.state,state)
+            p=work/"history_update.json";p.unlink(missing_ok=True)
+            run_child(["--history-child",args.state,str(p)],190)
+            state.setdefault("history",{}).update(load(p,{}));save(args.state,state)
+            p=work/"forecast_update.json";p.unlink(missing_ok=True)
+            run_child(["--forecast-child",str(p),args.state],65)
             state.setdefault("forecasts",{}).update(load(p,{}))
-            industry_refresh(state)
-            nbs_refresh(state)
-    rows=[evaluate(u,state,new) for u in UNIVERSE]
-    for r in rows:
-        same=[x for x in rows if x["sector"]==r["sector"] and x["code"]!=r["code"]]
-        own=(r.get("hist") or [{}])[-1]
-        margins=[x["hist"][-1]["margin"] for x in same if x.get("hist") and good(x["hist"][-1].get("margin"))]
-        roes=[x["roe5"] for x in same if good(x.get("roe5"))]
-        r["peer_evidence"]={"year":own.get("year"),"margin":own.get("margin"),"margin_median":median(margins),"margin_samples":len(margins),"roe5_median":median(roes),"roe_samples":len(roes)}
-    # Do not mark a stale/partial refresh as an exit. Only compare known, complete research decisions.
-    prev=state.get("decisions",{});events=state.get("events",[])
-    if len(new)>=25 and not args.demo:
-        comparable={"估值候选","暂不达标","风险关注"}
+            peer_refresh(state);save(args.state,state)
+            industry_refresh(state);nbs_refresh(state)
+    if args.demo:
+        state["bond"]={"date":TODAY.isoformat(),"value":1.6,"source":"虚构演示"}
+        members={x["code"]:x["name"] for x in UNIVERSE if x["sector"]=="煤炭"}
+        state["groups"]={"DEMO":{"name":"煤炭","code":"DEMO","sector":"煤炭","members":members,"date":TODAY.isoformat(),"scope":"虚构演示","full":False}}
+        state["peer_quotes"]={c:{**state["quotes"][c],"pe_feed":8,"pb_feed":1.2} for c in members}
+    rows=[candidate(evaluate(u,state,new),state.get("bond",{})) for u in UNIVERSE]
+    mapped={r["code"]:r for r in rows}
+    for r in rows:r["peer"]=peer_analysis(r,state,mapped)
+    prev=state.setdefault("decisions61",{});events=state.setdefault("events61",[])
+    if not args.demo:
         for r in rows:
-            c=r["code"];status=r["status"]
-            if r["quote_current"] and not r["missing"] and status in comparable:
-                if c in prev and prev[c]!=status:
-                    events.append({"date":TODAY.isoformat(),"code":c,"name":r["name"],"from":prev[c],"to":status,"reason":r["reasons"]+r["risk"]})
-                prev[c]=status
-            elif r["quote_current"] and r["risk"] and prev.get(c)=="估值候选" and not r["missing"]:
-                events.append({"date":TODAY.isoformat(),"code":c,"name":r["name"],"from":prev[c],"to":"风险关注","reason":r["risk"]})
-                prev[c]="风险关注"
-        state["decisions"]=prev
-        state["events"]=events[-100:]
-    snapshot={"version":6,"generated":NOW,"mode":mode,"demo":args.demo,"quote_coverage":len(new),"universe_count":len(UNIVERSE),"last_fund_attempt":state.get("last_fund_attempt"),"rows":rows,"industries":industry_summary(rows,state),"industry_prices":state.get("industry",{}),"nbs":state.get("nbs",{}),"events":state.get("events",[])}
+            c=r["code"];s=r["status"]
+            if r["quote_current"] and s!="数据待补" and good(r.get("reference_yield")) and good(r.get("target_yield")):
+                if c in prev and prev[c]!=s:events.append({"date":TODAY.isoformat(),"code":c,"name":r["name"],"from":prev[c],"to":s})
+                prev[c]=s
+        state["events61"]=events[-100:]
+    snapshot={"version":6,"revision":61,"generated":NOW,"mode":mode,"demo":args.demo,"quote_coverage":len(new),"universe_count":len(UNIVERSE),"last_fund_attempt":state.get("last_fund_attempt"),"rows":rows,"universe":UNIVERSE,"seed":SEED,"pending_add":state.get("pending_add",[]),"bond":state.get("bond",{}),"premiums":PREMIUM,"industries":industry_summary(rows,state),"industry_prices":state.get("industry",{}),"nbs":state.get("nbs",{}),"events":state.get("events61",[]),"peer_attempt":state.get("peer_attempt")}
     if not args.demo:save(args.state,state)
     save(Path(args.out)/"snapshot.json",snapshot)
-    print("V6 SNAPSHOT",json.dumps({"mode":mode,"quote_coverage":len(new),"reports":sum(bool(r["latest_period"]) for r in rows),"roe5":sum(good(r["roe5"]) for r in rows),"historical_valuation":sum(good(r["valuation"]["rank"]) for r in rows),"candidates":sum(r["status"]=="估值候选" for r in rows)},ensure_ascii=False),flush=True)
+    print("V6.1 SNAPSHOT",json.dumps({"mode":mode,"universe":len(rows),"quotes":len(new),"roe5":sum(good(r["roe5"]) for r in rows),"reference_dividend":sum(good(r["reference_dps"]) for r in rows),"peer":sum(bool(r["peer"].get("available")) for r in rows),"bond":state.get("bond",{}).get("date")},ensure_ascii=False),flush=True)
 if __name__=="__main__":main()
