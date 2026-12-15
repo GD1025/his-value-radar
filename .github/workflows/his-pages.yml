@@ -10,10 +10,24 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'auto = first full update; daily = quotes only; fundamentals = refresh history and reports'
+        description: "auto = first V6.1 full update; daily = quotes and bond; fundamentals = history, reports, peers"
         type: choice
         options: [auto, daily, fundamentals]
         default: auto
+      add_codes:
+        description: 'Optional A-share codes, comma separated (public research universe)'
+        type: string
+        required: false
+        default: ''
+      remove_codes:
+        description: 'Optional codes to remove from public research universe'
+        type: string
+        required: false
+        default: ''
+      reset_seed:
+        description: 'Restore the original 31 approved research companies'
+        type: boolean
+        default: false
   schedule:
     - cron: '37 9 * * 1-5'
     - cron: '15 2 * * 6'
@@ -30,7 +44,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 23
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
@@ -67,6 +81,9 @@ jobs:
         env:
           REQUESTED: ${{ inputs.mode }}
           SCHEDULE: ${{ github.event.schedule }}
+          ADD: ${{ inputs.add_codes }}
+          REMOVE: ${{ inputs.remove_codes }}
+          RESET: ${{ inputs.reset_seed }}
         shell: bash
         run: |
           set -euo pipefail
@@ -77,10 +94,15 @@ jobs:
             mode=daily
           fi
           if [ "$mode" = auto ]; then
-            mode=$(python -c 'import json; s=json.load(open(".v6-state/state.json")); print("daily" if s.get("last_fund_attempt") else "fundamentals")')
+            mode=$(python -c 'import json; s=json.load(open(".v6-state/state.json")); print("daily" if s.get("v61_full_attempt") else "fundamentals")')
           fi
-          # If the very first scheduled daily job has no data, publish a quick quote
-          # snapshot; the next Saturday job establishes the historical database.
+          if [ -n "$ADD" ] || [ -n "$REMOVE" ] || [ "$RESET" = true ]; then
+            mode=fundamentals
+          fi
+          # Force one complete V6.1 migration even if a prior workflow published a daily snapshot.
+          if [ "$(python -c 'import json; print("yes" if json.load(open(".v6-state/state.json")).get("v61_full_attempt") else "no")')" = no ]; then
+            mode=fundamentals
+          fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "Selected refresh: $mode"
       - name: Install optional weekly data providers
@@ -92,11 +114,16 @@ jobs:
         env:
           PYTHONUNBUFFERED: '1'
           MODE: ${{ steps.mode.outputs.mode }}
+          ADD: ${{ inputs.add_codes }}
+          REMOVE: ${{ inputs.remove_codes }}
+          RESET: ${{ inputs.reset_seed }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p _site
-          python his_screener.py --mode "$MODE" --state .v6-state/state.json --out _site
+          args=(--mode "$MODE" --state .v6-state/state.json --out _site --add "$ADD" --remove "$REMOVE")
+          if [ "$RESET" = true ]; then args+=(--reset); fi
+          python his_screener.py "${args[@]}"
           cp index.html _site/index.html
           touch _site/.nojekyll
           python - <<'PY'
@@ -104,12 +131,13 @@ jobs:
           from pathlib import Path
           d=json.loads(Path('_site/snapshot.json').read_text())
           s=json.loads(Path('.v6-state/state.json').read_text())
-          assert d['version']==6 and not d.get('demo')
+          assert d['version']==6 and d.get('revision')==61 and not d.get('demo')
           assert s['version']==6 and not s.get('demo')
-          assert len(d['rows'])==31 and len({r['code'] for r in d['rows']})==31
-          assert all(re.fullmatch(r'[036]\d{5}',r['code']) and len(r['lamps'])==5 for r in d['rows'])
+          assert 1<=len(d['rows'])<=80 and len({r['code'] for r in d['rows']})==len(d['rows'])
+          assert d['universe_count']==len(d['rows'])
+          assert all(re.fullmatch(r'(?:60[0135]|68[89]|00[0123]|30[01]|43[0-9]|83[0-9]|87[0-9]|88[0-9]|92[0-9])\d{3}',r['code']) and len(r['lamps'])==5 for r in d['rows'])
           assert Path('_site/index.html').stat().st_size>10000
-          print('VALIDATED: 31 A-share rows, five lamps, no demo data')
+          print('VALIDATED: V6.1 A-share rows, five lamps, no demo data')
           PY
       - name: Persist normalized public state on his-data-v6
         env:
@@ -126,9 +154,9 @@ jobs:
             echo "No state changes"
           else
             if [ -n "$PARENT" ]; then
-              commit=$(printf 'Refresh V6 public research state\n' | git commit-tree "$tree" -p "$PARENT")
+              commit=$(printf 'Refresh V6.1 public research state\n' | git commit-tree "$tree" -p "$PARENT")
             else
-              commit=$(printf 'Initialize V6 public research state\n' | git commit-tree "$tree")
+              commit=$(printf 'Initialize V6.1 public research state\n' | git commit-tree "$tree")
             fi
             git push origin "$commit:refs/heads/his-data-v6"
           fi
